@@ -74,6 +74,7 @@ public:
             delay = MathMin(delay * 2, 2000);
         }
 
+        RefreshRates();
         return true;
     }
 
@@ -250,6 +251,8 @@ public:
             {
                 PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Secondary OrderModify exhausted all retries.", (ulong)ticket, symbol);
                 EmergencyClose(ticket, lots, symbol, cmd);
+                ReleaseTradeMutex();
+                return -1;
             }
         }
 
@@ -321,6 +324,16 @@ public:
 
             RefreshRates();
 
+            if (!OrderSelect(ticket, SELECT_BY_TICKET))
+            {
+                m_lastError = ::GetLastError();
+                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. OrderSelect failed: %d",
+                            (ulong)ticket, symbol, m_lastError);
+                ReleaseTradeMutex();
+                Sleep(100);
+                continue;
+            }
+
             if (IsOrderFrozen(symbol, OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), cmd))
             {
                 m_lastError = 145;
@@ -335,16 +348,6 @@ public:
             {
                 PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Stop/freeze distance violated on attempt %d/%d.",
                             (ulong)ticket, symbol, attempt, m_retryCount);
-                ReleaseTradeMutex();
-                Sleep(100);
-                continue;
-            }
-
-            if (!OrderSelect(ticket, SELECT_BY_TICKET))
-            {
-                m_lastError = ::GetLastError();
-                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. OrderSelect failed: %d",
-                            (ulong)ticket, symbol, m_lastError);
                 ReleaseTradeMutex();
                 Sleep(100);
                 continue;

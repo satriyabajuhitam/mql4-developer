@@ -21,14 +21,11 @@ Covers the full ecosystem: Expert Advisors, custom indicators, scripts, librarie
 mql-developer/
 ├── SKILL.md                            # Entry point with navigation table
 └── references/
-    ├── mql4-reference.md               # MQL4 language reference
-    ├── mql5-reference.md               # MQL5 OOP, CTrade, Standard Library
-    ├── architecture-patterns.md        # EA architectures and design patterns
+    ├── mql4-core.md                    # MQL4 syntax, types, OOP, error handling
     ├── trading-operations.md           # Orders, risk management, trailing stops
     ├── indicators-and-ui.md            # Indicators, panels, scripts, chart objects
     ├── external-communication.md       # WebRequest, JSON, Node.js, sockets
-    ├── backtesting.md                  # Strategy Tester, optimization, Monte Carlo
-    └── security-licensing.md           # Code protection and licensing
+    └── backtesting-simulation.md       # Strategy Tester, optimization, Monte Carlo
 ```
 
 Uses progressive disclosure: `SKILL.md` loads first (~140 lines), then only the relevant reference file is loaded based on the task.

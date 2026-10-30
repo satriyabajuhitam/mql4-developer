@@ -1041,7 +1041,3 @@ public:
         return ExecuteWebRequest("GET", url, headers, timeoutMs, emptyData, result);
     }
 };
-
-class CJAHttpClient : public CJAHttp
-{
-};
