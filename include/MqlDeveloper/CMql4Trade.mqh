@@ -88,16 +88,20 @@ public:
 
     virtual bool CheckFreezeLevel(const string symbol, const double targetPrice)
     {
+        if (targetPrice <= 0.0)
+            return true;
+
         const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
         const int freezePoints = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
         if (freezePoints <= 0 || point <= 0.0)
             return true;
 
         const double freezeDist = freezePoints * point;
+        const double epsilon = point * 1e-4;
         const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
         const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
 
-        if (MathAbs(targetPrice - bid) <= freezeDist || MathAbs(targetPrice - ask) <= freezeDist)
+        if (MathAbs(targetPrice - bid) <= (freezeDist + epsilon) || MathAbs(targetPrice - ask) <= (freezeDist + epsilon))
             return false;
 
         return true;
@@ -105,19 +109,42 @@ public:
 
     virtual bool CheckStopLevel(const string symbol, const double targetPrice)
     {
+        if (targetPrice <= 0.0)
+            return true;
+
         const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
         const int stopPoints = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
         if (stopPoints <= 0 || point <= 0.0)
             return true;
 
         const double stopDist = stopPoints * point;
+        const double epsilon = point * 1e-4;
         const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
         const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
 
-        if (MathAbs(targetPrice - bid) < stopDist && MathAbs(targetPrice - ask) < stopDist)
+        if (MathAbs(targetPrice - bid) < (stopDist - epsilon) || MathAbs(targetPrice - ask) < (stopDist - epsilon))
             return false;
 
         return true;
+    }
+
+    virtual bool IsOrderFrozen(const string symbol, const double sl, const double tp, const double openPrice = 0.0, const int cmd = -1)
+    {
+        if (sl > 0.0 && !CheckFreezeLevel(symbol, sl))
+            return true;
+        if (tp > 0.0 && !CheckFreezeLevel(symbol, tp))
+            return true;
+        if (cmd > OP_SELL && openPrice > 0.0 && !CheckFreezeLevel(symbol, openPrice))
+            return true;
+        return false;
+    }
+
+    virtual bool IsOrderFrozen(const int ticket)
+    {
+        RefreshRates();
+        if (!OrderSelect(ticket, SELECT_BY_TICKET))
+            return false;
+        return IsOrderFrozen(OrderSymbol(), OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), OrderType());
     }
 
     virtual bool VerifyStops(const string symbol, const int cmd, const double sl, const double tp)
@@ -131,6 +158,7 @@ public:
 
         const double stopDist   = stopPoints * point;
         const double freezeDist = freezePoints * point;
+        const double epsilon    = point * 1e-4;
 
         const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
         const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
@@ -139,16 +167,16 @@ public:
         {
             if (sl > 0.0)
             {
-                if ((bid - sl) < stopDist)
+                if ((bid - sl) < (stopDist - epsilon))
                     return false;
-                if (freezeDist > 0.0 && MathAbs(bid - sl) <= freezeDist)
+                if (freezeDist > 0.0 && MathAbs(bid - sl) <= (freezeDist + epsilon))
                     return false;
             }
             if (tp > 0.0)
             {
-                if ((tp - ask) < stopDist)
+                if ((tp - bid) < (stopDist - epsilon))
                     return false;
-                if (freezeDist > 0.0 && MathAbs(tp - ask) <= freezeDist)
+                if (freezeDist > 0.0 && MathAbs(tp - bid) <= (freezeDist + epsilon))
                     return false;
             }
         }
@@ -156,16 +184,16 @@ public:
         {
             if (sl > 0.0)
             {
-                if ((sl - ask) < stopDist)
+                if ((sl - ask) < (stopDist - epsilon))
                     return false;
-                if (freezeDist > 0.0 && MathAbs(sl - ask) <= freezeDist)
+                if (freezeDist > 0.0 && MathAbs(sl - ask) <= (freezeDist + epsilon))
                     return false;
             }
             if (tp > 0.0)
             {
-                if ((bid - tp) < stopDist)
+                if ((ask - tp) < (stopDist - epsilon))
                     return false;
-                if (freezeDist > 0.0 && MathAbs(bid - tp) <= freezeDist)
+                if (freezeDist > 0.0 && MathAbs(ask - tp) <= (freezeDist + epsilon))
                     return false;
             }
         }
@@ -234,6 +262,8 @@ public:
         if (!AcquireTradeMutex(m_mutexTimeoutMs))
             return false;
 
+        RefreshRates();
+
         if (!OrderSelect(ticket, SELECT_BY_TICKET))
         {
             m_lastError = ::GetLastError();
@@ -247,6 +277,14 @@ public:
 
         const double normalizedSL = NormalizeDouble(sl, digits);
         const double normalizedTP = NormalizeDouble(tp, digits);
+
+        if (IsOrderFrozen(symbol, OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), cmd))
+        {
+            PrintFormat("ModifyStops rejected: Ticket #%I64u within SYMBOL_TRADE_FREEZE_LEVEL zone.", (ulong)ticket);
+            m_lastError = 145;
+            ReleaseTradeMutex();
+            return false;
+        }
 
         if (!VerifyStops(symbol, cmd, normalizedSL, normalizedTP))
         {
@@ -282,6 +320,16 @@ public:
                 return false;
 
             RefreshRates();
+
+            if (IsOrderFrozen(symbol, OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), cmd))
+            {
+                m_lastError = 145;
+                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Stops inside SYMBOL_TRADE_FREEZE_LEVEL on attempt %d/%d.",
+                            (ulong)ticket, symbol, attempt, m_retryCount);
+                ReleaseTradeMutex();
+                Sleep(100);
+                continue;
+            }
 
             if (!VerifyStops(symbol, cmd, normalizedSL, normalizedTP))
             {
@@ -350,6 +398,8 @@ public:
         if (!AcquireTradeMutex(m_mutexTimeoutMs))
             return false;
 
+        RefreshRates();
+
         if (!OrderSelect(ticket, SELECT_BY_TICKET))
         {
             m_lastError = ::GetLastError();
@@ -360,6 +410,14 @@ public:
         const string symbol = OrderSymbol();
         const int cmd = OrderType();
         const double closeLots = (lots > 0.0) ? lots : OrderLots();
+
+        if (IsOrderFrozen(symbol, OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), cmd))
+        {
+            m_lastError = 145;
+            PrintFormat("OrderClose rejected: Ticket #%I64u is within SYMBOL_TRADE_FREEZE_LEVEL zone.", (ulong)ticket);
+            ReleaseTradeMutex();
+            return false;
+        }
 
         RefreshRates();
         const double closePrice = (cmd == OP_BUY) ? SymbolInfoDouble(symbol, SYMBOL_BID)
@@ -374,9 +432,86 @@ public:
         return closed;
     }
 
-    virtual bool CloseAll(const string symbol = "", const int magic = -1)     { return false; }
-    virtual bool CloseAllBuy(const string symbol = "", const int magic = -1)  { return false; }
-    virtual bool CloseAllSell(const string symbol = "", const int magic = -1) { return false; }
+protected:
+    virtual bool CloseOrdersInternal(const int cmdFilter, const string symbol = "", const int magic = -1)
+    {
+        if (!AcquireTradeMutex(m_mutexTimeoutMs))
+            return false;
+
+        ResetLastError();
+        const int filterMagic = (magic >= 0) ? magic : ((m_magic > 0) ? (int)m_magic : -1);
+        bool allSuccess = true;
+
+        for (int i = OrdersTotal() - 1; i >= 0; i--)
+        {
+            if (!OrderSelect(i, SELECT_BY_POS, MODE_TRADES))
+                continue;
+
+            const string orderSymbol = OrderSymbol();
+            if (symbol != "" && symbol != NULL && orderSymbol != symbol)
+                continue;
+
+            if (filterMagic >= 0 && OrderMagicNumber() != filterMagic)
+                continue;
+
+            const int cmd = OrderType();
+            if (cmdFilter >= 0)
+            {
+                if (cmd != cmdFilter)
+                    continue;
+            }
+            else
+            {
+                if (cmd != OP_BUY && cmd != OP_SELL)
+                    continue;
+            }
+
+            const int ticket = OrderTicket();
+            const double lots = OrderLots();
+
+            RefreshRates();
+
+            if (IsOrderFrozen(orderSymbol, OrderStopLoss(), OrderTakeProfit(), OrderOpenPrice(), cmd))
+            {
+                m_lastError = 145;
+                PrintFormat("OrderClose aborted: Ticket #%I64u on %s within SYMBOL_TRADE_FREEZE_LEVEL zone.", (ulong)ticket, orderSymbol);
+                allSuccess = false;
+                continue;
+            }
+
+            RefreshRates();
+            const double closePrice = (cmd == OP_BUY) ? SymbolInfoDouble(orderSymbol, SYMBOL_BID)
+                                                      : SymbolInfoDouble(orderSymbol, SYMBOL_ASK);
+
+            ResetLastError();
+            const bool closed = OrderClose(ticket, lots, closePrice, m_slippage, clrNONE);
+            if (!closed)
+            {
+                m_lastError = ::GetLastError();
+                PrintFormat("OrderClose failed for Ticket #%I64u on %s. Error: %d", (ulong)ticket, orderSymbol, m_lastError);
+                allSuccess = false;
+            }
+        }
+
+        ReleaseTradeMutex();
+        return allSuccess;
+    }
+
+public:
+    virtual bool CloseAll(const string symbol = "", const int magic = -1)
+    {
+        return CloseOrdersInternal(-1, symbol, magic);
+    }
+
+    virtual bool CloseAllBuy(const string symbol = "", const int magic = -1)
+    {
+        return CloseOrdersInternal(OP_BUY, symbol, magic);
+    }
+
+    virtual bool CloseAllSell(const string symbol = "", const int magic = -1)
+    {
+        return CloseOrdersInternal(OP_SELL, symbol, magic);
+    }
 
     virtual double NormalizeLots(const string symbol, const double rawLots)
     {

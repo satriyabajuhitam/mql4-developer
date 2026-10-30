@@ -506,6 +506,291 @@ int OnInit()
         self.assertEqual(elapsed_late, 5632)
         self.assertTrue(elapsed_late >= timeout_ms)
 
+    def test_scenario_TRD_03_reverse_loop_mass_order_liquidation_and_rate_refresh(self):
+        """[TRD-03] Iterating the order pool from OrdersTotal() - 1 down to 0 with RefreshRates() prevents skipping during compaction and off-quotes."""
+        # 1. Verification of architectural seams
+        self.assertRegex(
+            self.content,
+            r"\bCloseAll\s*\(\s*const\s+string\s+\w+\s*=\s*\"\",\s*const\s+int\s+\w+\s*=\s*-1\s*\)",
+            "CMql4Trade must declare CloseAll(const string symbol = \"\", const int magic = -1)",
+        )
+        self.assertRegex(
+            self.content,
+            r"\bCloseAllBuy\s*\(\s*const\s+string\s+\w+\s*=\s*\"\",\s*const\s+int\s+\w+\s*=\s*-1\s*\)",
+            "CMql4Trade must declare CloseAllBuy(const string symbol = \"\", const int magic = -1)",
+        )
+        self.assertRegex(
+            self.content,
+            r"\bCloseAllSell\s*\(\s*const\s+string\s+\w+\s*=\s*\"\",\s*const\s+int\s+\w+\s*=\s*-1\s*\)",
+            "CMql4Trade must declare CloseAllSell(const string symbol = \"\", const int magic = -1)",
+        )
+
+        # 2. Reverse loop iteration from OrdersTotal() - 1 down to 0
+        self.assertRegex(
+            self.content,
+            r"for\s*\(\s*int\s+\w+\s*=\s*OrdersTotal\(\)\s*-\s*1\s*;\s*\w+\s*>=\s*0\s*;\s*\w+--\s*\)",
+            "Liquidation loop must decrement backwards from OrdersTotal() - 1 down to >= 0",
+        )
+        self.assertNotRegex(
+            self.content,
+            r"for\s*\(\s*int\s+\w+\s*=\s*0\s*;\s*\w+\s*<\s*OrdersTotal\(\)",
+            "Forward loop traversal over OrdersTotal() is forbidden",
+        )
+
+        # 3. Rate refresh immediately before OrderClose in loop
+        self.assertRegex(
+            self.content,
+            r"RefreshRates\s*\(\s*\)[\s\S]{1,400}?OrderClose\s*\(",
+            "Must call RefreshRates() immediately prior to each OrderClose invocation",
+        )
+
+        # 4. Mutex synchronization in CloseAll operations
+        self.assertRegex(
+            self.content,
+            r"\b(?:CloseOrdersInternal|CloseAll)\b[^{]*\{[^}]*AcquireTradeMutex",
+            "Mass liquidation must acquire trade mutex",
+        )
+
+        # 5. MQL4 compilation test with CloseAll, CloseAllBuy, CloseAllSell calls
+        test_ea = f"""#property strict
+#include "../include/MqlDeveloper/CMql4Trade.mqh"
+
+int OnInit()
+{{
+    CMql4Trade trade;
+    trade.SetMagicNumber(123456);
+
+    bool res1 = trade.CloseAll();
+    bool res2 = trade.CloseAll("EURUSD");
+    bool res3 = trade.CloseAll("EURUSD", 123456);
+
+    bool res4 = trade.CloseAllBuy();
+    bool res5 = trade.CloseAllBuy("GBPUSD");
+    bool res6 = trade.CloseAllBuy("GBPUSD", 654321);
+
+    bool res7 = trade.CloseAllSell();
+    bool res8 = trade.CloseAllSell("USDJPY");
+    bool res9 = trade.CloseAllSell("USDJPY", 999999);
+
+    return(INIT_SUCCEEDED);
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_ea)
+            temp_path = tf.name
+
+        try:
+            proc = subprocess.run(
+                ["bash", str(HARNESS_PATH), "--file", temp_path, "--strict"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"EA script compilation failed with exit code {proc.returncode}.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+            self.assertIn("0 errors, 0 warnings", proc.stdout)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+            ex4_path = temp_path.replace(".mq4", ".ex4")
+            if os.path.exists(ex4_path):
+                os.remove(ex4_path)
+
+    def test_scenario_EDGE_TRD_04_freeze_and_stop_level_proximity_verification(self):
+        """[EDGE-TRD-04] Proximity to MODE_FREEZELEVEL or MODE_STOPLEVEL aborts modification or closure cleanly without broker error 130 or 145."""
+        # 1. Seams CheckFreezeLevel, CheckStopLevel, and IsOrderFrozen
+        self.assertRegex(
+            self.content,
+            r"\bCheckFreezeLevel\s*\(",
+            "Missing architectural seam CheckFreezeLevel",
+        )
+        self.assertRegex(
+            self.content,
+            r"\bCheckStopLevel\s*\(",
+            "Missing architectural seam CheckStopLevel",
+        )
+        self.assertRegex(
+            self.content,
+            r"\bIsOrderFrozen\s*\(",
+            "Missing architectural seam IsOrderFrozen",
+        )
+
+        # 2. Freeze level checked before OrderModify
+        self.assertRegex(
+            self.content,
+            r"(?:IsOrderFrozen|CheckFreezeLevel)[\s\S]{1,800}?OrderModify\s*\(",
+            "Must check freeze level proximity prior to OrderModify",
+        )
+
+        # 3. Freeze level checked before OrderClose in Close and CloseOrdersInternal
+        self.assertRegex(
+            self.content,
+            r"(?:IsOrderFrozen|CheckFreezeLevel)[\s\S]{1,800}?OrderClose\s*\(",
+            "Must check freeze level proximity prior to OrderClose",
+        )
+
+        # 4. Error 145 / 130 setting on proximity abort
+        self.assertIn(
+            "145",
+            self.content,
+            "Must record error code 145 (ERR_TRADE_MODIFY_DENIED) on freeze violation",
+        )
+        self.assertIn(
+            "130",
+            self.content,
+            "Must record error code 130 (ERR_INVALID_STOPS) on stop level violation",
+        )
+
+        # Disjunction enforcement: CheckStopLevel must reject stops violating distance on either bid or ask
+        self.assertNotRegex(
+            self.content,
+            r"MathAbs\([^)]+-\s*bid\)\s*<\s*stopDist\s*&&\s*MathAbs\([^)]+-\s*ask\)\s*<\s*stopDist",
+            "CheckStopLevel must not require distance violation on both bid and ask simultaneously",
+        )
+
+        # 5. MQL4 compilation test with freeze and stop check calls
+        test_ea = f"""#property strict
+#include "../include/MqlDeveloper/CMql4Trade.mqh"
+
+int OnInit()
+{{
+    CMql4Trade trade;
+
+    bool freezeOk = trade.CheckFreezeLevel(_Symbol, 1.0500);
+    bool stopOk   = trade.CheckStopLevel(_Symbol, 1.0500);
+    bool frozen1  = trade.IsOrderFrozen(12345);
+    bool frozen2  = trade.IsOrderFrozen(_Symbol, 1.0450, 1.0650);
+
+    bool modResult = trade.ModifyStops(12345, 1.0480, 1.0620);
+    bool closeResult = trade.Close(12345, 0.1);
+
+    return(INIT_SUCCEEDED);
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_ea)
+            temp_path = tf.name
+
+        try:
+            proc = subprocess.run(
+                ["bash", str(HARNESS_PATH), "--file", temp_path, "--strict"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"EA script compilation failed with exit code {proc.returncode}.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+            self.assertIn("0 errors, 0 warnings", proc.stdout)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+            ex4_path = temp_path.replace(".mq4", ".ex4")
+            if os.path.exists(ex4_path):
+                os.remove(ex4_path)
+
+    def test_reverse_order_pool_compaction_algorithm(self):
+        """[TRD-03] Mathematical and pool state simulation demonstrating zero skipped orders in reverse iteration."""
+        pool_forward = [10, 20, 30, 40]
+        closed_forward = []
+        i = 0
+        while i < len(pool_forward):
+            closed_forward.append(pool_forward[i])
+            del pool_forward[i]
+            i += 1
+
+        self.assertEqual(closed_forward, [10, 30])
+        self.assertEqual(pool_forward, [20, 40])
+
+        pool_reverse = [10, 20, 30, 40]
+        closed_reverse = []
+        for j in range(len(pool_reverse) - 1, -1, -1):
+            closed_reverse.append(pool_reverse[j])
+            del pool_reverse[j]
+
+        self.assertEqual(len(closed_reverse), 4)
+        self.assertEqual(closed_reverse, [40, 30, 20, 10])
+        self.assertEqual(pool_reverse, [])
+
+    def test_freeze_level_and_stop_level_boundary_math(self):
+        """[EDGE-TRD-04] Boundary math verification for freeze level (<= distance) and stop level (< distance)."""
+        point = 0.0001
+        freeze_level = 5
+        stop_level = 10
+
+        freeze_dist = freeze_level * point
+        stop_dist = stop_level * point
+        epsilon = point * 1e-4
+
+        bid = 1.0500
+        ask = 1.0502
+
+        sl_at_freeze = 1.0495
+        is_frozen = abs(bid - sl_at_freeze) <= (freeze_dist + epsilon)
+        self.assertTrue(is_frozen)
+
+        sl_outside_freeze = 1.0494
+        is_frozen_outside = abs(bid - sl_outside_freeze) <= (freeze_dist + epsilon)
+        self.assertFalse(is_frozen_outside)
+
+        new_sl_too_close = 1.0492
+        violates_stop = (bid - new_sl_too_close) < (stop_dist - epsilon)
+        self.assertTrue(violates_stop)
+
+        new_sl_valid = 1.0490
+        violates_stop_valid = (bid - new_sl_valid) < (stop_dist - epsilon)
+        self.assertFalse(violates_stop_valid)
+
+    def test_check_stop_level_disjunction_boundary(self):
+        """[EDGE-TRD-04] Verification that StopLevel evaluation uses disjunction across Bid and Ask."""
+        point = 0.0001
+        stop_dist = 10 * point
+        epsilon = point * 1e-4
+
+        bid = 1.0500
+        ask = 1.0515
+
+        target_sl_near_bid = 1.0495
+        dist_to_bid = abs(target_sl_near_bid - bid)
+        dist_to_ask = abs(target_sl_near_bid - ask)
+
+        self.assertTrue(dist_to_bid < (stop_dist - epsilon))
+        self.assertFalse(dist_to_ask < (stop_dist - epsilon))
+
+        # Flawed conjunction (&&) incorrectly treats stop as valid because dist_to_ask >= stop_dist
+        flawed_conjunction_result = (dist_to_bid < stop_dist) and (dist_to_ask < stop_dist)
+        self.assertFalse(flawed_conjunction_result)
+
+        # Correct disjunction (||) flags the stop violation cleanly
+        correct_disjunction_result = (dist_to_bid < (stop_dist - epsilon)) or (dist_to_ask < (stop_dist - epsilon))
+        self.assertTrue(correct_disjunction_result)
+
+    def test_ieee754_boundary_precision_epsilon(self):
+        """[EDGE-TRD-04] Epsilon offset prevents IEEE-754 precision error from bypassing freeze check."""
+        point = 0.0001
+        freeze_dist = 5 * point
+        epsilon = point * 1e-4
+
+        bid = 1.9996
+        target_sl = 2.0001
+        raw_diff = abs(target_sl - bid)
+
+        # Raw IEEE-754 subtraction yields 0.000500000000000167, which fails naive <= comparison
+        self.assertGreater(raw_diff, freeze_dist)
+        self.assertFalse(raw_diff <= freeze_dist)
+
+        # Epsilon offset guarantees mathematically correct freeze boundary recognition
+        self.assertTrue(raw_diff <= (freeze_dist + epsilon))
+
 
 if __name__ == "__main__":
     unittest.main()
