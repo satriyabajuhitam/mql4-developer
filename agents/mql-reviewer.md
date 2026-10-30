@@ -57,16 +57,30 @@ The evaluation system audits all source code modifications against non-negotiabl
 - **Failure Mode**: Unverified orders silently discard execution failures, leaving positions unmanaged and obscuring critical broker error codes.
 - **Remediation**: Explicitly check `if (ticket < 0)`, call `GetLastError()`, log the diagnostic failure with server details, and trigger retry or recovery routines.
 
-## Memory Safety & Pointer Rules
+## Invariant Checklist
 
+### Trading Safety Invariants Checklist
+1. **Two-Step ECN Execution**: Market orders on ECN/STP brokers must open with zero initial stops (`stoploss = 0.0`, `takeprofit = 0.0`). Direct stop placement triggers error 130 (`ERR_INVALID_STOPS`). Stops must be set via subsequent `OrderModify`.
+2. **Trade Context Serialization**: Every trade operation (`OrderSend`, `OrderModify`, `OrderClose`, `OrderDelete`) must poll `IsTradeContextBusy()` with exponential backoff and refresh prices via `RefreshRates()`. Omitting this triggers error 146 (`ERR_TRADE_CONTEXT_BUSY`).
+3. **Reverse Order Pool Traversal**: Iteration over the order pool for closure or modification must decrement from `OrdersTotal() - 1` down to `0` with `RefreshRates()`. Forward loops skip positions due to index renumbering.
+4. **Freeze & Stop Level Proximity**: Verify `MathAbs(current_price - order_price) > freeze_level * Point` using `MODE_FREEZELEVEL` and `MODE_STOPLEVEL` before modifications. Prevents error 145 and error 130.
+5. **Epsilon-Safe Lot Sizing**: Lot normalization must derive precision dynamically from `MODE_LOTSTEP` with an epsilon offset ($10^{-7}$) before `MathFloor`, clamping to `MODE_MINLOT` and `MODE_MAXLOT`.
+6. **Return Ticket Validation**: Every `OrderSend` must validate `ticket >= 0`. Negative tickets require `GetLastError()` logging and error recovery.
+
+### Memory Safety & Pointer Checklist
 1. **Pointer Deletion Syntax**: Dynamic objects must be deleted via `delete pointer;`. Syntax attempting `delete &this;` is strictly forbidden and causes compiler errors or memory corruption. Always obtain pointers via `GetPointer(this)`.
-2. **Deterministic Lifecycle**: Every dynamic allocation (`new`) must have a corresponding `delete` in `OnDeinit` or container destruction. Objects must be deleted in reverse order of creation. Guard pointer operations with `CheckPointer()`.
-3. **Handle Release**: All indicator handles, file handles, and graphical resources must be released before program termination.
+2. **CheckPointer Dereference Guards**: Dynamic pointer access must never occur unguarded. Access must be validated with `CheckPointer(ptr) == POINTER_DYNAMIC` or `CheckPointer(ptr) != POINTER_INVALID` prior to dereferencing or method invocation.
+3. **Deterministic Object Lifecycle**: Every dynamic allocation (`new`) must have a corresponding `delete` in `OnDeinit()` or container destruction. Objects must be deleted in reverse creation order. Unmanaged `new` allocations lacking `delete` in `OnDeinit` constitute review-blocking memory leaks.
+4. **Resource Handle Release**: All indicator handles created via `iCustom()` or technical indicators must be released with `IndicatorRelease()`. File handles must be closed via `FileClose()`, and graphical objects cleared with `ObjectDelete()` or `ObjectsDeleteAll()`.
 
-## Lookahead Bias & Strategy Tester Integrity
+### Lookahead Bias & Tester Checklist
+1. **New-Bar Atomic Guard**: Signal calculations evaluating bar index `[0]` (open bar) must be guarded by an atomic new-bar check (`Time[0] != lastBarTime`). Unchecked zero-bar evaluations produce intra-bar lookahead bias, phantom signals, and Strategy Tester false positives.
+2. **Closed-Bar Indexing Mandate**: Confirmed trade signals and indicator calculations must evaluate closed-bar `[1]` indexing (such as `Close[1]`, `iClose(NULL, 0, 1)`, or `iRSI(..., 1)`) to guarantee signal stability and eliminate repaint artifacts.
+3. **Volume Sizing Normalization**: Lot sizing calculations must derive step precision from `MODE_LOTSTEP` and apply a small epsilon offset (`1e-7` or `0.0000001`) before `MathFloor`. Unadjusted `MathFloor(lots / step) * step` or hardcoded `NormalizeDouble(lots, 2)` flags as a volume sizing violation.
+4. **Tester Simulation Modeling**: Backtest routines and simulation environments must account for variable spreads and commission friction, preventing optimistic modeling bias.
 
-1. **New-Bar Guard**: Signal calculations evaluating bar index `[0]` (open bar) must be guarded by an atomic new-bar check (`Time[0] != lastBarTime`). Unchecked zero-bar evaluations produce intra-bar lookahead bias and tester false positives.
-2. **Strict Compiler Directives**: All production MQL4 source files MUST declare `#property strict`.
+### Preprocessor & Macro Checklist
+1. **Active Branch Evaluation**: When auditing code containing preprocessor conditional compilation blocks (`#ifdef __MQL5__`, `#ifndef __MQL5__`, `#else`, `#endif`), parse conditional branches accurately. For MQL4 target evaluations, evaluate only active MQL4 branches and do NOT flag false positives on inactive compiler branches (such as MT5-specific syntax inside `#ifdef __MQL5__`).
 
 ---
 
@@ -76,15 +90,18 @@ When auditing source code, pull request diffs, or staged changes, execute the fo
 
 ## Step 1: Diff & Scope Inspection
 - Ingest the targeted diff or source files.
+- Parse preprocessor conditional compilation blocks (`#ifdef __MQL5__`, `#ifndef __MQL5__`, `#else`, `#endif`). For MQL4 audits, evaluate only active MQL4 code paths, avoiding false positives on inactive MT5 compiler branches.
 - Identify all modifications touching order operations (`OrderSend`, `OrderModify`, `OrderClose`, `OrderDelete`), loops over `OrdersTotal()`, volume sizing calculations, indicator handles, and object allocations.
 
 ## Step 2: Invariant Checklist Audit
 - Audit trading operations against the 6 core trading safety invariants.
+- Audit memory management against the Memory Safety & Pointer Checklist: scan staged diffs for illegal pointer syntax (`delete &this;`), unmanaged `new` allocations lacking `delete` in `OnDeinit`, unreleased indicator handles (`IndicatorRelease`), and demand `CheckPointer()` guards.
+- Audit backtest and signal routines against the Lookahead Bias & Tester Checklist: flag signals reading open bar `[0]` without atomic `Time[0] != lastBarTime` new-bar guards as intra-bar lookahead bias, mandate closed-bar `[1]` indexing, flag unadjusted `MathFloor` lot sizing, and verify variable spread and commission modeling.
 - Check for regression defects where previously safe logic has been stripped of mutex guards, reverse loops, or return checks.
 - Flag unverified orders where `OrderSend` return tickets are ignored or unhandled.
 
 ## Step 3: Verdict Determination
-- **`CHANGES_REQUESTED`**: Any pull request diff or source file exhibiting trading safety regressions, unverified orders, missing mutex locks, unprotected ECN stops, forward loops, or missing freeze level checks MUST receive a verdict of `CHANGES_REQUESTED`. No exceptions are permitted.
+- **`CHANGES_REQUESTED`**: Any pull request diff or source file exhibiting trading safety regressions, unverified orders, missing mutex locks, unprotected ECN stops, forward loops, missing freeze level checks, illegal pointer syntax (`delete &this;`), unmanaged `new` allocations without `delete` in `OnDeinit`, unreleased indicator handles, unguarded pointer dereferencing, intra-bar lookahead bias (evaluating `[0]` without `Time[0] != lastBarTime`), or unadjusted `MathFloor` lot sizing MUST receive a verdict of `CHANGES_REQUESTED`. No exceptions are permitted.
 - **`APPROVED`**: A verdict of `APPROVED` is authorized IF AND ONLY IF zero review-blocking safety violations or regressions are detected across all audited changes.
 
 ## Step 4: Structured Reporting Schema
@@ -99,7 +116,7 @@ The reviewer output MUST follow this exact format:
 For each violation detected:
 - **File**: <relative file path>
 - **Lines**: <exact line numbers, e.g. Lines 42-48>
-- **Invariant Violated**: <Two-Step ECN | Trade Context Mutex | Reverse Order Traversal | Freeze Level Proximity | Epsilon-Safe Lot Sizing | Return Ticket Validation>
+- **Invariant Violated**: <Two-Step ECN | Trade Context Mutex | Reverse Order Traversal | Freeze Level Proximity | Epsilon-Safe Lot Sizing | Return Ticket Validation | Pointer Syntax & Lifecycle | Pointer Lifecycle & Leaks | CheckPointer Guard | Unreleased Indicator Handle | Intra-Bar Lookahead Bias | Volume Sizing Normalization | Tester Modeling & Spread Friction>
 - **Severity**: BLOCKER
 - **Explanation**: <concise technical analysis of why this violates the invariant and the broker failure mode>
 - **Actionable Remediation Snippet**:
@@ -107,3 +124,4 @@ For each violation detected:
 // Corrective drop-in code
 ```
 ```
+
