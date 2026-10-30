@@ -309,9 +309,8 @@ install_plugin() {
         ln -sfn "${source_dir}" "${target_dir}"
         echo -e "${GREEN}✔ Successfully symlinked ${PLUGIN_NAME} to ${target_dir}${NC}"
     else
-        local staging_dir="${target_parent}/.${PLUGIN_NAME}.staging.$$"
-        rm -rf "${staging_dir}"
-        mkdir -p "${staging_dir}"
+        local staging_dir
+        staging_dir="$(mktemp -d "${target_parent}/.${PLUGIN_NAME}.staging.XXXXXX")"
 
         trap 'rm -rf "${staging_dir}"' ERR INT TERM HUP
 

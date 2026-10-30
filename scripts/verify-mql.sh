@@ -482,10 +482,25 @@ compile_file() {
 
     local compile_target="$abs_target"
     local wrapper_mq4=""
+    local wrapper_ex4=""
     if [[ "$abs_target" =~ \.[mM][qQ][hH]$ ]]; then
         local target_base
         target_base=$(basename "$abs_target")
-        wrapper_mq4="${abs_target%.*}.mq4"
+        if [[ "$target_base" =~ [\"\\$'\r\n'] ]]; then
+            echo "Error: Target header filename contains illegal preprocessor characters: $target_base" >&2
+            return 1
+        fi
+
+        local target_parent_dir
+        target_parent_dir=$(dirname "$abs_target")
+
+        if [[ ! -w "$target_parent_dir" ]]; then
+            echo "Error: Directory not writable for temporary compilation wrapper: $target_parent_dir" >&2
+            return 1
+        fi
+
+        wrapper_mq4=$(mktemp "${target_parent_dir}/__verify_wrapper_XXXXXX.mq4")
+        wrapper_ex4="${wrapper_mq4%.*}.ex4"
         printf '#property strict\n#include "%s"\nint OnInit() { return(INIT_SUCCEEDED); }\n' "$target_base" > "$wrapper_mq4"
         compile_target="$wrapper_mq4"
     fi
@@ -503,8 +518,8 @@ compile_file() {
         "$compiler" "/compile:$compile_path" "/log:$log_path" >/dev/null 2>&1 || comp_exit=$?
     fi
 
-    if [[ -n "$wrapper_mq4" && -f "$wrapper_mq4" ]]; then
-        rm -f "$wrapper_mq4" "${wrapper_mq4%.*}.ex4" 2>/dev/null || true
+    if [[ -n "$wrapper_mq4" ]]; then
+        rm -f "$wrapper_mq4" "$wrapper_ex4" 2>/dev/null || true
     fi
 
     local actual_log="$log_file"

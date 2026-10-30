@@ -305,6 +305,82 @@ compile_file "{self.mock_compiler}" "{self.mql_file}" 0 "{log_file}"
         self.assertIn("99", proc.stderr)
         self.assertIn("fatal syntax fault", proc.stderr)
 
+    def test_scenario_SEC_01_mqh_compilation_preserves_sibling_mq4_source(self):
+        """
+        [SEC-01]: Verifies compiling an .mqh file when a sibling .mq4 file with the exact
+        same basename exists preserves the user's .mq4 file and .ex4 binary (neither overwritten nor deleted).
+        """
+        mqh_file = self.work_dir / "StrategyHelper.mqh"
+        mqh_file.write_text(
+            '// Helper header\nvoid CalculateSignals() {}\n',
+            encoding="utf-8",
+        )
+
+        mq4_file = self.work_dir / "StrategyHelper.mq4"
+        original_mq4_content = (
+            '#property strict\n'
+            '// Critical user EA source code that must never be overwritten\n'
+            'int OnInit() { return(INIT_SUCCEEDED); }\n'
+        )
+        mq4_file.write_text(original_mq4_content, encoding="utf-8")
+
+        ex4_file = self.work_dir / "StrategyHelper.ex4"
+        original_ex4_content = b"\xde\xad\xbe\xef_USER_COMPILED_BINARY"
+        ex4_file.write_bytes(original_ex4_content)
+
+        env_vars = {
+            "MOCK_LOG_CONTENT": "Result: 0 errors, 0 warnings, 10 msec elapsed\n",
+        }
+        proc = self._run_harness(target_file=mqh_file, env_vars=env_vars)
+
+        self.assertEqual(proc.returncode, 0, f"Expected 0 on header compilation, got {proc.returncode}. Stderr: {proc.stderr}")
+
+        # Assert user .mq4 source file still exists and was not overwritten
+        self.assertTrue(mq4_file.exists(), "User .mq4 source file was deleted by verify-mql.sh!")
+        self.assertEqual(
+            mq4_file.read_text(encoding="utf-8"),
+            original_mq4_content,
+            "User .mq4 source file was overwritten with temporary wrapper content!",
+        )
+
+        # Assert user .ex4 binary still exists and was not deleted
+        self.assertTrue(ex4_file.exists(), "User .ex4 binary was deleted by verify-mql.sh!")
+        self.assertEqual(
+            ex4_file.read_bytes(),
+            original_ex4_content,
+            "User .ex4 binary was modified or corrupted!",
+        )
+
+        # Assert compiler was invoked with a unique temporary wrapper
+        invoked_args = self.args_log.read_text(encoding="utf-8")
+        self.assertNotIn(f"/compile:{mq4_file}", invoked_args)
+        self.assertIn("__verify_wrapper_", invoked_args)
+
+        # Assert temporary wrappers are cleanly unlinked
+        wrapper_files = list(self.work_dir.glob("__verify_wrapper_*"))
+        self.assertEqual(len(wrapper_files), 0, f"Orphaned wrapper files found: {wrapper_files}")
+
+    def test_scenario_SEC_02_mqh_preprocessor_injection_rejected_safely(self):
+        """
+        [SEC-02]: Verifies compiling an .mqh file with illegal characters in its filename
+        (quotes, backslashes, newlines) is rejected safely before compiler invocation.
+        """
+        # Test double quotes in filename
+        malicious_quote_file = self.work_dir / 'header"inject.mqh'
+        malicious_quote_file.write_text('// malicious header\n', encoding="utf-8")
+
+        proc = self._run_harness(target_file=malicious_quote_file)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("illegal preprocessor characters", proc.stderr)
+
+        # Test newline in filename
+        malicious_nl_file = self.work_dir / "header\ninject.mqh"
+        malicious_nl_file.write_text('// malicious header\n', encoding="utf-8")
+
+        proc = self._run_harness(target_file=malicious_nl_file)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("illegal preprocessor characters", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

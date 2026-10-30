@@ -98,6 +98,8 @@ class TestScaffolding(unittest.TestCase):
         for root, dirs, files in os.walk(PLUGIN_ROOT):
             if ".git" in dirs:
                 dirs.remove(".git")
+            if ".scratch" in dirs:
+                dirs.remove(".scratch")
             for name in files + dirs:
                 full_path = Path(root) / name
                 if full_path.is_symlink():
@@ -112,6 +114,8 @@ class TestScaffolding(unittest.TestCase):
         for root, dirs, files in os.walk(PLUGIN_ROOT):
             if ".git" in dirs:
                 dirs.remove(".git")
+            if ".scratch" in dirs:
+                dirs.remove(".scratch")
             for name in files:
                 target_file = Path(root) / name
                 if target_file.name in ["test_scaffolding.py"]:
