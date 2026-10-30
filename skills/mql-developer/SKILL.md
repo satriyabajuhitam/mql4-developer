@@ -16,28 +16,36 @@ Guide for professional MQL4/MQL5 development on MetaTrader platforms.
 
 ## Quick Reference Navigation
 
-Load the appropriate reference file based on the task:
+<a id="quick_reference"></a>
 
-| Task | Reference File |
-|------|---------------|
-| MQL4 syntax, types, functions, predefined vars | [references/mql4-reference.md](references/mql4-reference.md) |
-| MQL5 syntax, OOP, CTrade, Standard Library | [references/mql5-reference.md](references/mql5-reference.md) |
-| Project structure, EA architecture, design patterns | [references/architecture-patterns.md](references/architecture-patterns.md) |
-| Orders, positions, risk management, trailing stops | [references/trading-operations.md](references/trading-operations.md) |
-| Custom indicators, UI panels, scripts, chart objects | [references/indicators-and-ui.md](references/indicators-and-ui.md) |
-| WebRequest, JSON, REST API, Node.js integration | [references/external-communication.md](references/external-communication.md) |
-| Strategy Tester, optimization, walk-forward, Monte Carlo | [references/backtesting.md](references/backtesting.md) |
-| Code protection, licensing, anti-decompilation | [references/security-licensing.md](references/security-licensing.md) |
+Load the appropriate reference file based on the task domain:
 
-### Search Patterns for Large References
+| Task Domain | Reference File |
+|-------------|---------------|
+| MQL4 syntax, strict types, OOP, pointers, error handling | [references/mql4-core.md](references/mql4-core.md) |
+| Orders, deals, positions, risk sizing, trailing stops | [references/trading-operations.md](references/trading-operations.md) |
+| Custom indicators, buffers, DPI-aware UI panels, chart events | [references/indicators-and-ui.md](references/indicators-and-ui.md) |
+| WebRequest, REST APIs, JSON DOM, native sockets, cryptography | [references/external-communication.md](references/external-communication.md) |
+| Strategy Tester, parameter optimization, WFA, Monte Carlo | [references/backtesting-simulation.md](references/backtesting-simulation.md) |
 
-For targeted lookup in large files, grep for these section headers:
+### Progressive Disclosure Reference Modules
 
-**mql4-reference.md:** `Data Types`, `Variables`, `Operators`, `Arrays`, `Strings`, `Program Types`, `Predefined Variables`, `Technical Indicator Functions`, `Order Management`, `Market Information`, `Account Functions`, `Preprocessor`, `Error Handling`, `Common Gotchas`, `File Operations`, `WebRequest`, `Utility Functions`, `Global Terminal Variables`
+For targeted lookup in modular references, consult the dedicated topic areas:
 
-**architecture-patterns.md:** `Project Structure`, `Simple Single-File`, `Modular EA`, `State Machine`, `Multi-Timeframe`, `Multi-Symbol`, `Singleton`, `Strategy Pattern`, `Observer`, `Include File Design`, `Complete Templates`
+- [mql4-core.md](references/mql4-core.md): Compiler directives, data types, pointers and dynamic lifecycle, terminal lifecycle, type-safe symbol info, error handling, state machines.
+- [trading-operations.md](references/trading-operations.md): Trade architecture, epsilon-safe lot normalization, two-step ECN execution, reverse order closure, StopLevel and FreezeLevel trailing stops, trade context mutex.
+- [indicators-and-ui.md](references/indicators-and-ui.md): Indicator architecture, OnCalculate buffer processing, DPI scaling, interactive panels, chart event routing, UI teardown.
+- [external-communication.md](references/external-communication.md): WebRequest architecture, byte-safe POST payloads, JSON DOM modeling, native sockets, Python IPC bridge, native cryptography.
+- [backtesting-simulation.md](references/backtesting-simulation.md): Execution models, input vs sinput parameters, custom optimization scoring, 64-bit pass specifiers, walk-forward analysis, Monte Carlo simulation.
 
-**mql5-reference.md:** `OOP Features`, `Trade Functions`, `CTrade`, `Native Trade`, `Event Handlers`, `Standard Library`, `Key Enumerations`, `SQLite`, `Sockets`, `Resources`, `OpenCL`
+### Architecture & Domain Alignment
+
+- **Domain Glossary**: [Algorithmic Trading & MQL Development Glossary](../../GLOSSARY.md)
+- **Architectural Decisions (ADRs)**:
+  - [ADR 0001: Plugin Architecture & Antigravity Packaging](../../docs/adr/0001-mql-developer-plugin-architecture.md)
+  - [ADR 0002: Cross-Platform MetaEditor Interoperability](../../docs/adr/0002-cross-platform-metaeditor-interop.md)
+  - [ADR 0003: MQL4 Primary Compatibility Strategy](../../docs/adr/0003-mql4-primary-compatibility.md)
+  - [ADR 0004: Execution Engine ECN Two-Step & Mutex](../../docs/adr/0004-mql4-execution-engine-ecn-and-mutex.md)
 
 ## MQL4 vs MQL5 Key Differences
 
