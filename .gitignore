@@ -1,0 +1,21 @@
+# Compiled binaries
+*.ex4
+*.ex5
+
+# Compiler and execution logs
+*.log
+*.crv
+
+# Python and test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# OS and Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

@@ -1,0 +1,21 @@
+{
+  "name": "mql-developer",
+  "displayName": "MQL Developer",
+  "version": "0.1.0",
+  "description": "Antigravity plugin for MetaTrader 4/5 (MQL4/MQL5) algorithmic trading development, headless compilation verification, and adversarial safety review.",
+  "skills": [
+    "./skills/mql-developer"
+  ],
+  "agents": [
+    "./agents/mql-reviewer.md"
+  ],
+  "rules": [
+    "./rules/mql4-rules.md",
+    "./rules/AGENTS.md"
+  ],
+  "suggestedPrompts": [
+    "Develop an MQL4 Expert Advisor with two-step ECN execution",
+    "Audit MQL code for trading safety invariants and memory leaks",
+    "Run headless MetaEditor compilation check on an MQL4 file"
+  ]
+}
