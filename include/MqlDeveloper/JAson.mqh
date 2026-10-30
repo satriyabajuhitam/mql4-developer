@@ -17,6 +17,22 @@ enum enJAType
     jtOBJ   = 7
 };
 
+struct MqlJsonHttpResult
+{
+    int      httpStatus;
+    int      errorCode;
+    string   responseHeaders;
+    char     responseBody[];
+    string   responseText;
+
+    bool     IsSuccess(void) const { return (httpStatus >= 200 && httpStatus < 300 && errorCode == 0); }
+    bool     IsError(void) const   { return (!IsSuccess()); }
+};
+
+struct MqlWebRequestResult : public MqlJsonHttpResult
+{
+};
+
 class CJAVal
 {
 public:
@@ -384,7 +400,12 @@ public:
         }
 
         SkipWhitespace(jsonString, pos, len);
-        return (pos == len);
+        if(pos != len)
+        {
+            Clear();
+            return false;
+        }
+        return true;
     }
 
     virtual string Serialize(void)
@@ -441,6 +462,48 @@ public:
         if(len > 0)
             StringToCharArray(payload, postData, 0, len, CP_UTF8);
         return len;
+    }
+
+    virtual int SerializeWebRequestPost(uchar &postData[])
+    {
+        const string payload = Serialize();
+        const int len = StringLen(payload);
+        ArrayResize(postData, len);
+        if(len > 0)
+            StringToCharArray(payload, postData, 0, len, CP_UTF8);
+        return len;
+    }
+
+    virtual int WebRequestPost(const string url,
+                               const string headers,
+                               const int timeoutMs,
+                               MqlJsonHttpResult &result)
+    {
+        ResetLastError();
+        ArrayResize(result.responseBody, 0);
+        result.responseText = "";
+        result.responseHeaders = "";
+        result.errorCode = 0;
+        result.httpStatus = -1;
+
+        char postData[];
+        SerializeWebRequestPost(postData);
+
+        string effectiveHeaders = headers;
+        if(effectiveHeaders == "")
+            effectiveHeaders = "Content-Type: application/json; charset=utf-8\r\n";
+
+        result.httpStatus = WebRequest("POST", url, effectiveHeaders, timeoutMs, postData, result.responseBody, result.responseHeaders);
+        if(result.httpStatus == -1)
+        {
+            result.errorCode = GetLastError();
+            return -1;
+        }
+
+        if(ArraySize(result.responseBody) > 0)
+            result.responseText = CharArrayToString(result.responseBody, 0, WHOLE_ARRAY, CP_UTF8);
+
+        return result.httpStatus;
     }
 
 private:
@@ -624,6 +687,9 @@ private:
                 return true;
             }
 
+            if(c < 32)
+                return false;
+
             if(c == '\\')
             {
                 pos++;
@@ -646,6 +712,12 @@ private:
                     {
                         if(pos + 4 > len)
                             return false;
+                        for(int h = 0; h < 4; ++h)
+                        {
+                            const ushort hc = StringGetCharacter(src, pos + h);
+                            if(!((hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F')))
+                                return false;
+                        }
                         const string hex = StringSubstr(src, pos, 4);
                         pos += 4;
                         const int code = (int)HexToInt(hex);
@@ -653,8 +725,7 @@ private:
                         break;
                     }
                     default:
-                        out += ShortToString(esc);
-                        break;
+                        return false;
                 }
             }
             else
@@ -835,4 +906,91 @@ private:
         }
         return val;
     }
+};
+
+class CJAHttp
+{
+public:
+    static int ExecuteWebRequest(const string method,
+                                 const string url,
+                                 const string headers,
+                                 const int timeoutMs,
+                                 const char &postData[],
+                                 MqlJsonHttpResult &result)
+    {
+        ResetLastError();
+        ArrayResize(result.responseBody, 0);
+        result.responseText = "";
+        result.responseHeaders = "";
+        result.errorCode = 0;
+        result.httpStatus = -1;
+
+        string effectiveHeaders = headers;
+        if(effectiveHeaders == "")
+        {
+            if(method == "POST" || method == "PUT" || method == "PATCH")
+                effectiveHeaders = "Content-Type: application/json; charset=utf-8\r\n";
+            else
+                effectiveHeaders = "Accept: application/json\r\n";
+        }
+
+        result.httpStatus = WebRequest(method, url, effectiveHeaders, timeoutMs, postData, result.responseBody, result.responseHeaders);
+        if(result.httpStatus == -1)
+        {
+            result.errorCode = GetLastError();
+            return -1;
+        }
+
+        if(ArraySize(result.responseBody) > 0)
+            result.responseText = CharArrayToString(result.responseBody, 0, WHOLE_ARRAY, CP_UTF8);
+
+        return result.httpStatus;
+    }
+
+    static int Post(const string url,
+                    const char &postData[],
+                    MqlJsonHttpResult &result,
+                    const string headers = "",
+                    const int timeoutMs = 5000)
+    {
+        return ExecuteWebRequest("POST", url, headers, timeoutMs, postData, result);
+    }
+
+    static int Post(const string url,
+                    CJAVal &json,
+                    MqlJsonHttpResult &result,
+                    const string headers = "",
+                    const int timeoutMs = 5000)
+    {
+        char postData[];
+        json.SerializeWebRequestPost(postData);
+        return ExecuteWebRequest("POST", url, headers, timeoutMs, postData, result);
+    }
+
+    static int Post(const string url,
+                    const string jsonPayload,
+                    MqlJsonHttpResult &result,
+                    const string headers = "",
+                    const int timeoutMs = 5000)
+    {
+        char postData[];
+        const int len = StringLen(jsonPayload);
+        ArrayResize(postData, len);
+        if(len > 0)
+            StringToCharArray(jsonPayload, postData, 0, len, CP_UTF8);
+        return ExecuteWebRequest("POST", url, headers, timeoutMs, postData, result);
+    }
+
+    static int Get(const string url,
+                   MqlJsonHttpResult &result,
+                   const string headers = "Accept: application/json\r\n",
+                   const int timeoutMs = 5000)
+    {
+        char emptyData[];
+        return ExecuteWebRequest("GET", url, headers, timeoutMs, emptyData, result);
+    }
+};
+
+class CJAHttpClient : public CJAHttp
+{
 };
