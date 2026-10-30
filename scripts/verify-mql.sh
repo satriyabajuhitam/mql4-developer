@@ -14,6 +14,7 @@ Usage: verify-mql.sh [OPTIONS]
 Options:
   --check-compiler       Verify compiler resolution hierarchy and exit
   --file <path>          Compile target MQL source file (.mq4)
+  --log <path>           Specify compilation log file output path
   --strict               Treat compiler warnings as errors (exit code 1)
   --dry-run              Validate configuration and parameters without compiling
   -h, --help             Show this help message
@@ -278,22 +279,219 @@ resolve_compiler() {
     return 1
 }
 
+is_windows_pe() {
+    local target="$1"
+    if [[ -f "$target" ]]; then
+        local magic
+        magic=$(head -c 2 "$target" 2>/dev/null || true)
+        if [[ "$magic" == "MZ" ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+to_compiler_path() {
+    local raw_path="$1"
+    local compiler="$2"
+
+    if [[ "$compiler" =~ ^wine: ]]; then
+        if command -v winepath >/dev/null 2>&1; then
+            local wp
+            wp=$(winepath -w "$raw_path" 2>/dev/null || true)
+            if [[ -n "$wp" ]]; then
+                echo "$wp"
+                return 0
+            fi
+        fi
+    elif is_windows_pe "$compiler"; then
+        if command -v wslpath >/dev/null 2>&1; then
+            local wp
+            wp=$(wslpath -w "$raw_path" 2>/dev/null || true)
+            if [[ -n "$wp" ]]; then
+                echo "$wp"
+                return 0
+            fi
+        fi
+    fi
+
+    echo "$raw_path"
+    return 0
+}
+
+read_log_file() {
+    local target_log="$1"
+    if [[ ! -f "$target_log" ]]; then
+        return 1
+    fi
+    local null_count=0
+    null_count=$(tr -d -c '\0' < "$target_log" 2>/dev/null | wc -c || echo 0)
+    local content=""
+    if [[ $null_count -gt 0 ]]; then
+        content=$(iconv -f UTF-16LE -t UTF-8 "$target_log" 2>/dev/null || tr -d '\0' < "$target_log")
+    else
+        content=$(cat "$target_log")
+    fi
+    printf "%s\n" "$content" | tr -d '\r' | sed '1s/^\xef\xbb\xbf//'
+}
+
 compile_file() {
     local compiler="$1"
     local target_file="$2"
-    local strict_mode="$3"
+    local strict_mode="${3:-0}"
+    local custom_log="${4:-}"
 
     if [[ ! -f "$target_file" ]]; then
         echo "Error: Target source file does not exist: $target_file" >&2
         return 1
     fi
 
-    echo "Compiling $target_file with $compiler (strict: $strict_mode)..."
+    local abs_target
+    abs_target=$(readlink -f "$target_file" 2>/dev/null || realpath "$target_file" 2>/dev/null || echo "$target_file")
+
+    local log_file="$custom_log"
+    if [[ -z "$log_file" ]]; then
+        local target_dir
+        target_dir=$(dirname "$abs_target")
+        if [[ -w "$target_dir" ]]; then
+            log_file="${abs_target%.*}.log"
+        else
+            log_file=$(mktemp --suffix=.log 2>/dev/null || mktemp "${TMPDIR:-/tmp}/mql_compile_XXXXXX.log")
+        fi
+        rm -f "$log_file" "${log_file}.log" 2>/dev/null || true
+    fi
+
+    local compile_path
+    local log_path
+    compile_path=$(to_compiler_path "$abs_target" "$compiler")
+    log_path=$(to_compiler_path "$log_file" "$compiler")
+
+    local comp_exit=0
+    if [[ "$compiler" =~ ^wine: ]]; then
+        local wine_target="${compiler#wine:}"
+        WINEDEBUG=-all wine "$wine_target" "/compile:$compile_path" "/log:$log_path" >/dev/null 2>&1 || comp_exit=$?
+    else
+        "$compiler" "/compile:$compile_path" "/log:$log_path" >/dev/null 2>&1 || comp_exit=$?
+    fi
+
+    local actual_log="$log_file"
+    local wait_count=0
+    while [[ ! -f "$actual_log" && ! -f "${log_file}.log" && $wait_count -lt 20 ]]; do
+        sleep 0.05
+        wait_count=$((wait_count + 1))
+    done
+
+    if [[ ! -f "$actual_log" && -f "${log_file}.log" ]]; then
+        actual_log="${log_file}.log"
+    fi
+
+    if [[ ! -f "$actual_log" ]]; then
+        echo "Error: Compiler execution failed with exit code $comp_exit and no log was produced: $log_file" >&2
+        return 1
+    fi
+
+    local log_content
+    log_content=$(read_log_file "$actual_log")
+    if [[ -z "$log_content" ]]; then
+        echo "Error: Compilation log is empty: $actual_log" >&2
+        return 1
+    fi
+
+    local error_lines=()
+    local warning_lines=()
+    local summary_errors=-1
+    local summary_warnings=-1
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        local trimmed
+        trimmed=$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        [[ -z "$trimmed" ]] && continue
+
+        if [[ "$trimmed" =~ ([0-9]+)[[:space:]]+error(s)?(\([sS]\))?,[[:space:]]*([0-9]+)[[:space:]]+warning ]]; then
+            summary_errors="${BASH_REMATCH[1]}"
+            summary_warnings="${BASH_REMATCH[4]}"
+        elif [[ "$trimmed" =~ (:[[:space:]]*(fatal[[:space:]]+)?error|^[[:space:]]*(fatal[[:space:]]+)?error([[:space:]]+[0-9]+)?(:|[[:space:]])|^[[:space:]]*[cC]annot[[:space:]]+open) ]]; then
+            error_lines+=("$trimmed")
+        elif [[ "$trimmed" =~ (:[[:space:]]*warning|^[[:space:]]*warning([[:space:]]+[0-9]+)?(:|[[:space:]])) ]]; then
+            warning_lines+=("$trimmed")
+        fi
+    done <<< "$log_content"
+
+    local total_errors=0
+    if [[ $summary_errors -ge 0 ]]; then
+        total_errors=$summary_errors
+    fi
+    if [[ ${#error_lines[@]} -gt $total_errors ]]; then
+        total_errors=${#error_lines[@]}
+    fi
+
+    local total_warnings=0
+    if [[ $summary_warnings -ge 0 ]]; then
+        total_warnings=$summary_warnings
+    fi
+    if [[ ${#warning_lines[@]} -gt $total_warnings ]]; then
+        total_warnings=${#warning_lines[@]}
+    fi
+
+    if [[ $summary_errors -lt 0 ]]; then
+        if [[ ${#error_lines[@]} -gt 0 ]]; then
+            for err in "${error_lines[@]}"; do
+                echo "$err" >&2
+            done
+            return 1
+        elif [[ $comp_exit -ne 0 ]]; then
+            echo "Error: Compiler process terminated with exit code $comp_exit and incomplete log." >&2
+            echo "$log_content" >&2
+            return 1
+        else
+            echo "Error: Incomplete compilation log: missing compilation summary line." >&2
+            echo "$log_content" >&2
+            return 1
+        fi
+    fi
+
+    if [[ $comp_exit -ne 0 ]]; then
+        echo "Error: Compiler process terminated with non-zero exit code $comp_exit." >&2
+        for err in "${error_lines[@]}"; do
+            echo "$err" >&2
+        done
+        return 1
+    fi
+
+    if [[ $total_errors -gt 0 ]]; then
+        for err in "${error_lines[@]}"; do
+            echo "$err" >&2
+        done
+        if [[ ${#error_lines[@]} -eq 0 ]]; then
+            echo "Error: Compilation failed with $total_errors error(s)." >&2
+            echo "$log_content" >&2
+        fi
+        return 1
+    fi
+
+    if [[ $strict_mode -eq 1 && $total_warnings -gt 0 ]]; then
+        for warn in "${warning_lines[@]}"; do
+            echo "$warn" >&2
+        done
+        if [[ ${#warning_lines[@]} -eq 0 ]]; then
+            echo "Error: Strict mode breach: compilation produced $total_warnings warning(s)." >&2
+        fi
+        return 1
+    fi
+
+    if [[ $total_warnings -gt 0 ]]; then
+        for warn in "${warning_lines[@]}"; do
+            echo "Warning: $warn"
+        done
+    fi
+
+    echo "Compilation successful: 0 errors, $total_warnings warnings"
     return 0
 }
 
 main() {
     local target_file=""
+    local custom_log_file=""
     local strict_mode=0
     local check_compiler=0
     local dry_run=0
@@ -310,6 +508,14 @@ main() {
                     exit 2
                 fi
                 target_file="$2"
+                shift 2
+                ;;
+            --log)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --log requires an argument." >&2
+                    exit 2
+                fi
+                custom_log_file="$2"
                 shift 2
                 ;;
             --strict)
@@ -365,7 +571,10 @@ main() {
         exit 2
     fi
 
-    compile_file "$compiler_bin" "$target_file" "$strict_mode"
+    if ! compile_file "$compiler_bin" "$target_file" "$strict_mode" "$custom_log_file"; then
+        exit 1
+    fi
+    exit 0
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
