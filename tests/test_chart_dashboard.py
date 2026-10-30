@@ -423,6 +423,240 @@ int OnInit()
             if os.path.exists(log_path):
                 os.remove(log_path)
 
+    def test_scenario_GUI_02_prefix_isolation_and_foreign_object_collision_prevention(self):
+        """
+        [GUI-02] Prefix isolation and collision prevention:
+        - Avoid collisions with chart objects that share substring prefixes (e.g. Dash_ vs Dash_0_)
+        - Foreign edit fields and unmapped objects must be rejected by OnEvent without touching configs or visual state
+        - Full object names (sparam) must be resolvable by FindEditField, ValidateInput, and GetEditValue.
+        """
+        self.assertIn("StripPrefix", self.dashboard_content, "Must implement StripPrefix to safely resolve full chart object names")
+        self.assertIn("IsDashboardButton", self.dashboard_content, "Must guard button clicks with IsDashboardButton")
+
+        test_mql = f"""#property strict
+#include "../include/MqlDeveloper/CChartDashboard.mqh"
+
+int OnInit()
+{{
+   CChartDashboard dashboard;
+   if(!dashboard.Init(0, 0, "Dash_"))
+      return INIT_FAILED;
+
+   if(!dashboard.Create(10, 20, 260, 200, "Collision Guard Test"))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateButton("btn_action", 20, 60, 100, 28, "Action", clrSteelBlue))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateEdit("edt_volume", 130, 60, 90, 28, "1.50", C'40,44,52', clrWhite, 9, "Segoe UI", false))
+      return INIT_FAILED;
+
+   dashboard.RegisterEditField("edt_volume", 1.50, 0.10, 10.0, 2);
+
+   // 1. IsDashboardButton returns true for registered buttons, false for cards and unowned objects
+   if(!dashboard.IsDashboardButton("btn_action"))
+      return INIT_FAILED;
+   if(!dashboard.IsDashboardButton("btn_close_all"))
+      return INIT_FAILED;
+   if(dashboard.IsDashboardButton("panel_bg"))
+      return INIT_FAILED;
+   if(dashboard.IsDashboardButton("0_foreign_btn"))
+      return INIT_FAILED;
+
+   // 2. ValidateInput works with short name and full prefixed object name
+   string fullName = dashboard.GetPrefix() + "edt_volume";
+   if(!dashboard.ValidateInput("edt_volume", "5.0"))
+      return INIT_FAILED;
+   if(!dashboard.ValidateInput(fullName, "5.0"))
+      return INIT_FAILED;
+
+   // Boundary checks with full prefixed name
+   if(dashboard.ValidateInput(fullName, "15.0"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput(fullName, "0.05"))
+      return INIT_FAILED;
+
+   // 3. Values accessible via both short and full prefixed name
+   if(dashboard.GetEditValue(fullName) != 1.50)
+      return INIT_FAILED;
+
+   // 4. Foreign event with substring prefix must be safely ignored by OnEvent
+   long lp = 0;
+   double dp = 0.0;
+   string spSubstringCollision = dashboard.GetPrefix() + "0_foreign_object";
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, lp, dp, spSubstringCollision);
+   dashboard.OnEvent(CHARTEVENT_OBJECT_ENDEDIT, lp, dp, spSubstringCollision);
+
+   // Config table must not be corrupted by foreign object
+   if(dashboard.GetConfigString("0_foreign_object", "") != "")
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_mql)
+            temp_path = tf.name
+
+        try:
+            proc = self._run_harness(temp_path, strict=True)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Prefix isolation and collision prevention test failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+
+    def test_scenario_ERR_GUI_01_numeric_sanitization_scientific_and_boundary_validation(self):
+        """
+        [ERR-GUI-01] Rigorous numeric input sanitization and boundary testing:
+        - Rejection of scientific notation ('1e5', '1E-2')
+        - Rejection of multiple decimal points ('1.2.3', '1..2', '1.2,3')
+        - Rejection of empty string and whitespace-only
+        - Sanitization of leading/trailing whitespace ('  2.50  ')
+        - Floating point tolerance on exact min/max bounds (0.01, 50.0)
+        """
+        test_mql = f"""#property strict
+#include "../include/MqlDeveloper/CChartDashboard.mqh"
+
+int OnInit()
+{{
+   CChartDashboard dashboard;
+   if(!dashboard.Init(0, 0, "TestDash_"))
+      return INIT_FAILED;
+
+   if(!dashboard.Create(10, 20, 260, 200, "Validation Test"))
+      return INIT_FAILED;
+
+   dashboard.RegisterEditField("edt_lots", 0.10, 0.01, 50.0, 2);
+
+   // 1. Scientific notation must be rejected as invalid alphanumeric input
+   if(dashboard.ValidateInput("edt_lots", "1e5"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "1E-2"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "1e+2"))
+      return INIT_FAILED;
+
+   // 2. Multiple decimal points and mixed delimiters must be rejected
+   if(dashboard.ValidateInput("edt_lots", "1.2.3"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "1..2"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "1.2,3"))
+      return INIT_FAILED;
+
+   // 3. Empty string and whitespace-only must be rejected
+   if(dashboard.ValidateInput("edt_lots", ""))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "   "))
+      return INIT_FAILED;
+
+   // 4. Leading and trailing whitespace must be sanitized and accepted
+   if(!dashboard.ValidateInput("edt_lots", "  2.50  "))
+      return INIT_FAILED;
+   if(!dashboard.ValidateInput("edt_lots", "5,0"))
+      return INIT_FAILED;
+
+   // 5. Exact boundary edge cases (min lot = 0.01, max lot = 50.0)
+   if(!dashboard.ValidateInput("edt_lots", "0.01"))
+      return INIT_FAILED;
+   if(!dashboard.ValidateInput("edt_lots", "50.0"))
+      return INIT_FAILED;
+   if(!dashboard.ValidateInput("edt_lots", "50.00"))
+      return INIT_FAILED;
+
+   // Boundary violations
+   if(dashboard.ValidateInput("edt_lots", "0.009"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "0.00"))
+      return INIT_FAILED;
+   if(dashboard.ValidateInput("edt_lots", "50.01"))
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_mql)
+            temp_path = tf.name
+
+        try:
+            proc = self._run_harness(temp_path, strict=True)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Numeric sanitization and boundary test failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+
+    def test_scenario_GUI_02_button_state_reset_and_trade_manager_null_safety(self):
+        """
+        [GUI-02] Button state reset and trade manager safety:
+        - Buttons reset state unconditionally without throwing unhandled exceptions when trade manager is NULL
+        - Error alerts emitted rather than false positive emergency notices on NULL trade manager
+        """
+        test_mql = f"""#property strict
+#include "../include/MqlDeveloper/CChartDashboard.mqh"
+
+int OnInit()
+{{
+   CChartDashboard dashboard;
+   if(!dashboard.Init(0, 0, "TestDash_"))
+      return INIT_FAILED;
+
+   if(!dashboard.Create(10, 20, 260, 200, "Button Safety Test"))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateButton("btn_test", 20, 60, 100, 28, "Test", clrSteelBlue))
+      return INIT_FAILED;
+
+   // Trade manager is intentionally NULL; actions must fail safely without crash
+   dashboard.SetTradeManager(NULL);
+
+   // Dispatch emergency close button without trade manager: must handle gracefully
+   long lp = 0;
+   double dp = 0.0;
+   string spEmerg = "TestDash_btn_emergency";
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, lp, dp, spEmerg);
+
+   // ResetButton must accept short and full names
+   if(!dashboard.ResetButton("btn_test"))
+      return INIT_FAILED;
+   if(!dashboard.ResetButton(dashboard.GetPrefix() + "btn_test"))
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_mql)
+            temp_path = tf.name
+
+        try:
+            proc = self._run_harness(temp_path, strict=True)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Button safety and null trade manager test failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+
     def test_clean_comment_discipline_fowler_smell_13_ban(self):
         """
         Audit CChartDashboard.mqh for Fowler Code Smell #13 (ban on obvious comments narrating syntax).

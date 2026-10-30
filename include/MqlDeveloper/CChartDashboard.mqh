@@ -78,17 +78,29 @@ protected:
     DashboardEditField     m_editFields[];
     DashboardConfigEntry   m_configs[];
 
+    string StripPrefix(const string name) const
+    {
+        if(StringLen(m_prefix) > 0 && StringFind(name, m_prefix) == 0)
+            return StringSubstr(name, StringLen(m_prefix));
+        if(StringLen(m_basePrefix) > 0 && StringFind(name, m_basePrefix) == 0)
+            return StringSubstr(name, StringLen(m_basePrefix));
+        return name;
+    }
+
     string MakeName(const string suffix) const
     {
+        if(StringLen(m_prefix) > 0 && StringFind(suffix, m_prefix) == 0)
+            return suffix;
         return (m_prefix + suffix);
     }
 
     int FindButtonBinding(const string name) const
     {
+        const string stripped = StripPrefix(name);
         const int size = ArraySize(m_buttonBindings);
         for(int i = 0; i < size; i++)
         {
-            if(m_buttonBindings[i].buttonName == name)
+            if(m_buttonBindings[i].buttonName == stripped || m_buttonBindings[i].buttonName == name)
                 return i;
         }
         return -1;
@@ -96,10 +108,11 @@ protected:
 
     int FindEditField(const string name) const
     {
+        const string stripped = StripPrefix(name);
         const int size = ArraySize(m_editFields);
         for(int i = 0; i < size; i++)
         {
-            if(m_editFields[i].name == name)
+            if(m_editFields[i].name == stripped || m_editFields[i].name == name)
                 return i;
         }
         return -1;
@@ -107,10 +120,11 @@ protected:
 
     int FindConfig(const string key) const
     {
+        const string stripped = StripPrefix(key);
         const int size = ArraySize(m_configs);
         for(int i = 0; i < size; i++)
         {
-            if(m_configs[i].key == key)
+            if(m_configs[i].key == stripped || m_configs[i].key == key)
                 return i;
         }
         return -1;
@@ -167,40 +181,54 @@ protected:
 
     virtual void DispatchButtonClick(const string elementName)
     {
-        const int idx = FindButtonBinding(elementName);
+        const string stripped = StripPrefix(elementName);
+        const int idx = FindButtonBinding(stripped);
         if(idx >= 0)
         {
             if(m_buttonBindings[idx].actionCallback != NULL)
                 m_buttonBindings[idx].actionCallback();
 
             if(m_buttonBindings[idx].buttonCallback != NULL)
-                m_buttonBindings[idx].buttonCallback(elementName);
+                m_buttonBindings[idx].buttonCallback(stripped);
 
             ExecuteTradeAction(m_buttonBindings[idx].tradeAction);
             return;
         }
 
-        if(elementName == "btn_close_all" || elementName == "btn_close")
+        if(stripped == "btn_close_all" || stripped == "btn_close")
             ExecuteTradeAction(DASHBOARD_ACTION_CLOSE_ALL);
-        else if(elementName == "btn_emergency" || elementName == "btn_emergency_close")
+        else if(stripped == "btn_emergency" || stripped == "btn_emergency_close")
             ExecuteTradeAction(DASHBOARD_ACTION_EMERGENCY_CLOSE);
-        else if(elementName == "btn_pause" || elementName == "btn_trade_pause")
+        else if(stripped == "btn_pause" || stripped == "btn_trade_pause")
             ExecuteTradeAction(DASHBOARD_ACTION_PAUSE_TRADING);
     }
 
     virtual void ExecuteTradeAction(const ENUM_DASHBOARD_TRADE_ACTION action)
     {
+        const bool hasTrade = (CheckPointer(m_trade) != POINTER_INVALID && m_trade != NULL);
         switch(action)
         {
             case DASHBOARD_ACTION_CLOSE_ALL:
-                if(CheckPointer(m_trade) != POINTER_INVALID && m_trade != NULL)
+                if(hasTrade)
+                {
                     m_trade.CloseAll();
+                }
+                else
+                {
+                    Alert("[DASHBOARD ERROR] Close all failed: Trade manager not attached.");
+                }
                 break;
 
             case DASHBOARD_ACTION_EMERGENCY_CLOSE:
-                if(CheckPointer(m_trade) != POINTER_INVALID && m_trade != NULL)
+                if(hasTrade)
+                {
                     m_trade.CloseAll();
-                Alert("[DASHBOARD ALERT] Emergency trade close dispatched.");
+                    Alert("[DASHBOARD ALERT] Emergency trade close dispatched.");
+                }
+                else
+                {
+                    Alert("[DASHBOARD ERROR] Emergency close failed: Trade manager not attached.");
+                }
                 break;
 
             case DASHBOARD_ACTION_PAUSE_TRADING:
@@ -217,7 +245,21 @@ protected:
     virtual void HandleEditCommit(const string elementName, const string objName)
     {
         const int idx = FindEditField(elementName);
+        if(idx < 0)
+            return;
+
+        const string shortName = m_editFields[idx].name;
         string currentText = ObjectGetString(m_chartId, objName, OBJPROP_TEXT);
+
+        if(!m_editFields[idx].isNumeric)
+        {
+            m_editFields[idx].lastValidText = currentText;
+            SetConfigString(shortName, currentText);
+            if(m_editFields[idx].editCallback != NULL)
+                m_editFields[idx].editCallback(shortName, 0.0);
+            return;
+        }
+
         string sanitized = currentText;
         StringTrimLeft(sanitized);
         StringTrimRight(sanitized);
@@ -226,11 +268,11 @@ protected:
         double val = 0.0;
         bool valid = IsValidNumericString(sanitized, val);
 
-        if(valid && idx >= 0)
+        if(valid)
         {
             if(m_editFields[idx].hasBounds)
             {
-                if(val < m_editFields[idx].minValue || val > m_editFields[idx].maxValue)
+                if(val < (m_editFields[idx].minValue - 1e-7) || val > (m_editFields[idx].maxValue + 1e-7))
                     valid = false;
             }
             else if(val < 0.0)
@@ -238,36 +280,30 @@ protected:
                 valid = false;
             }
         }
-        else if(valid && val < 0.0)
-        {
-            valid = false;
-        }
 
         if(!valid)
         {
-            const string rollbackVal = (idx >= 0) ? m_editFields[idx].lastValidText : "0.0";
+            const string rollbackVal = m_editFields[idx].lastValidText;
             ObjectSetString(m_chartId, objName, OBJPROP_TEXT, rollbackVal);
             Redraw();
             Alert(StringFormat("[DASHBOARD ALERT] Invalid input '%s' for field '%s'. Reverted to last valid value '%s'.",
-                               currentText, elementName, rollbackVal));
+                               currentText, shortName, rollbackVal));
             return;
         }
 
-        const int digits = (idx >= 0 && m_editFields[idx].digits >= 0) ? m_editFields[idx].digits : 2;
+        const int digits = (m_editFields[idx].digits >= 0) ? m_editFields[idx].digits : 2;
+        val = NormalizeDouble(val, digits);
         const string formatted = DoubleToString(val, digits);
         ObjectSetString(m_chartId, objName, OBJPROP_TEXT, formatted);
         Redraw();
 
-        if(idx >= 0)
-        {
-            m_editFields[idx].lastValidText = formatted;
-            m_editFields[idx].currentValue = val;
-            if(m_editFields[idx].editCallback != NULL)
-                m_editFields[idx].editCallback(elementName, val);
-        }
+        m_editFields[idx].lastValidText = formatted;
+        m_editFields[idx].currentValue = val;
+        if(m_editFields[idx].editCallback != NULL)
+            m_editFields[idx].editCallback(shortName, val);
 
-        SetConfigValue(elementName, val);
-        SetConfigString(elementName, formatted);
+        SetConfigValue(shortName, val);
+        SetConfigString(shortName, formatted);
     }
 
 public:
@@ -614,6 +650,19 @@ public:
         ObjectSetInteger(m_chartId, objName, OBJPROP_SELECTABLE, false);
         ObjectSetInteger(m_chartId, objName, OBJPROP_SELECTED, false);
         ObjectSetInteger(m_chartId, objName, OBJPROP_HIDDEN, true);
+
+        const string shortName = StripPrefix(name);
+        const int btnIdx = FindButtonBinding(shortName);
+        if(btnIdx < 0)
+        {
+            const int btnSize = ArraySize(m_buttonBindings);
+            ArrayResize(m_buttonBindings, btnSize + 1);
+            m_buttonBindings[btnSize].buttonName = shortName;
+            m_buttonBindings[btnSize].actionCallback = NULL;
+            m_buttonBindings[btnSize].buttonCallback = NULL;
+            m_buttonBindings[btnSize].tradeAction = DASHBOARD_ACTION_NONE;
+        }
+
         return true;
     }
 
@@ -687,6 +736,23 @@ public:
         return SetText(name, text);
     }
 
+    virtual bool IsDashboardButton(const string elementName) const
+    {
+        if(StringLen(elementName) == 0)
+            return false;
+
+        const string stripped = StripPrefix(elementName);
+        if(FindButtonBinding(stripped) >= 0)
+            return true;
+
+        if(stripped == "btn_close_all" || stripped == "btn_close" ||
+           stripped == "btn_emergency" || stripped == "btn_emergency_close" ||
+           stripped == "btn_pause" || stripped == "btn_trade_pause")
+            return true;
+
+        return false;
+    }
+
     virtual bool ResetButton(const string name)
     {
         const string objName = MakeName(name);
@@ -701,7 +767,8 @@ public:
         if(StringLen(buttonName) == 0 || callback == NULL)
             return false;
 
-        const int idx = FindButtonBinding(buttonName);
+        const string shortName = StripPrefix(buttonName);
+        const int idx = FindButtonBinding(shortName);
         if(idx >= 0)
         {
             m_buttonBindings[idx].actionCallback = callback;
@@ -710,7 +777,7 @@ public:
 
         const int size = ArraySize(m_buttonBindings);
         ArrayResize(m_buttonBindings, size + 1);
-        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].buttonName = shortName;
         m_buttonBindings[size].actionCallback = callback;
         m_buttonBindings[size].buttonCallback = NULL;
         m_buttonBindings[size].tradeAction = DASHBOARD_ACTION_NONE;
@@ -722,7 +789,8 @@ public:
         if(StringLen(buttonName) == 0 || callback == NULL)
             return false;
 
-        const int idx = FindButtonBinding(buttonName);
+        const string shortName = StripPrefix(buttonName);
+        const int idx = FindButtonBinding(shortName);
         if(idx >= 0)
         {
             m_buttonBindings[idx].buttonCallback = callback;
@@ -731,7 +799,7 @@ public:
 
         const int size = ArraySize(m_buttonBindings);
         ArrayResize(m_buttonBindings, size + 1);
-        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].buttonName = shortName;
         m_buttonBindings[size].actionCallback = NULL;
         m_buttonBindings[size].buttonCallback = callback;
         m_buttonBindings[size].tradeAction = DASHBOARD_ACTION_NONE;
@@ -753,7 +821,8 @@ public:
         if(StringLen(buttonName) == 0)
             return false;
 
-        const int idx = FindButtonBinding(buttonName);
+        const string shortName = StripPrefix(buttonName);
+        const int idx = FindButtonBinding(shortName);
         if(idx >= 0)
         {
             m_buttonBindings[idx].tradeAction = action;
@@ -762,7 +831,7 @@ public:
 
         const int size = ArraySize(m_buttonBindings);
         ArrayResize(m_buttonBindings, size + 1);
-        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].buttonName = shortName;
         m_buttonBindings[size].actionCallback = NULL;
         m_buttonBindings[size].buttonCallback = NULL;
         m_buttonBindings[size].tradeAction = action;
@@ -774,12 +843,15 @@ public:
         if(StringLen(name) == 0 || minValue > maxValue)
             return false;
 
-        const string formatted = DoubleToString(defaultValue, digits);
-        const int idx = FindEditField(name);
+        const string shortName = StripPrefix(name);
+        const double normalized = NormalizeDouble(defaultValue, digits);
+        const string formatted = DoubleToString(normalized, digits);
+        const int idx = FindEditField(shortName);
         if(idx >= 0)
         {
+            m_editFields[idx].name = shortName;
             m_editFields[idx].lastValidText = formatted;
-            m_editFields[idx].currentValue = defaultValue;
+            m_editFields[idx].currentValue = normalized;
             m_editFields[idx].minValue = minValue;
             m_editFields[idx].maxValue = maxValue;
             m_editFields[idx].digits = digits;
@@ -790,9 +862,9 @@ public:
         {
             const int size = ArraySize(m_editFields);
             ArrayResize(m_editFields, size + 1);
-            m_editFields[size].name = name;
+            m_editFields[size].name = shortName;
             m_editFields[size].lastValidText = formatted;
-            m_editFields[size].currentValue = defaultValue;
+            m_editFields[size].currentValue = normalized;
             m_editFields[size].minValue = minValue;
             m_editFields[size].maxValue = maxValue;
             m_editFields[size].digits = digits;
@@ -801,8 +873,8 @@ public:
             m_editFields[size].editCallback = NULL;
         }
 
-        SetConfigValue(name, defaultValue);
-        SetConfigString(name, formatted);
+        SetConfigValue(shortName, normalized);
+        SetConfigString(shortName, formatted);
         return true;
     }
 
@@ -820,18 +892,23 @@ public:
     virtual bool ValidateInput(const string name, const string inputText)
     {
         const int idx = FindEditField(name);
+        if(idx >= 0 && !m_editFields[idx].isNumeric)
+            return (StringLen(inputText) > 0);
+
+        string sanitized = inputText;
+        StringTrimLeft(sanitized);
+        StringTrimRight(sanitized);
+        StringReplace(sanitized, ",", ".");
+
         double val = 0.0;
-        if(!IsValidNumericString(inputText, val))
+        if(!IsValidNumericString(sanitized, val))
             return false;
 
         if(idx >= 0)
         {
-            if(!m_editFields[idx].isNumeric)
-                return true;
-
             if(m_editFields[idx].hasBounds)
             {
-                if(val < m_editFields[idx].minValue || val > m_editFields[idx].maxValue)
+                if(val < (m_editFields[idx].minValue - 1e-7) || val > (m_editFields[idx].maxValue + 1e-7))
                     return false;
             }
             else if(val < 0.0)
@@ -870,31 +947,36 @@ public:
             return false;
 
         const int precision = (digits >= 0) ? digits : m_editFields[idx].digits;
-        const string formatted = DoubleToString(value, precision);
+        const double normalized = NormalizeDouble(value, precision);
+        const string formatted = DoubleToString(normalized, precision);
         m_editFields[idx].lastValidText = formatted;
-        m_editFields[idx].currentValue = value;
+        m_editFields[idx].currentValue = normalized;
 
-        SetText(name, formatted);
-        SetConfigValue(name, value);
-        SetConfigString(name, formatted);
+        const string shortName = StripPrefix(name);
+        SetText(shortName, formatted);
+        SetConfigValue(shortName, normalized);
+        SetConfigString(shortName, formatted);
         return true;
     }
 
     virtual bool SetEditText(const string name, const string text)
     {
         const int idx = FindEditField(name);
+        const string shortName = StripPrefix(name);
         if(idx >= 0)
         {
             m_editFields[idx].lastValidText = text;
             double numVal = 0.0;
             if(IsValidNumericString(text, numVal))
             {
+                const int precision = (m_editFields[idx].digits >= 0) ? m_editFields[idx].digits : 2;
+                numVal = NormalizeDouble(numVal, precision);
                 m_editFields[idx].currentValue = numVal;
-                SetConfigValue(name, numVal);
+                SetConfigValue(shortName, numVal);
             }
-            SetConfigString(name, text);
+            SetConfigString(shortName, text);
         }
-        return SetText(name, text);
+        return SetText(shortName, text);
     }
 
     virtual double GetConfigValue(const string name, const double defaultValue = 0.0) const
@@ -915,7 +997,8 @@ public:
 
     virtual bool SetConfigValue(const string name, const double value)
     {
-        const int idx = FindConfig(name);
+        const string shortName = StripPrefix(name);
+        const int idx = FindConfig(shortName);
         if(idx >= 0)
         {
             m_configs[idx].doubleVal = value;
@@ -925,7 +1008,7 @@ public:
 
         const int size = ArraySize(m_configs);
         ArrayResize(m_configs, size + 1);
-        m_configs[size].key = name;
+        m_configs[size].key = shortName;
         m_configs[size].doubleVal = value;
         m_configs[size].stringVal = DoubleToString(value, 4);
         return true;
@@ -933,7 +1016,8 @@ public:
 
     virtual bool SetConfigString(const string name, const string value)
     {
-        const int idx = FindConfig(name);
+        const string shortName = StripPrefix(name);
+        const int idx = FindConfig(shortName);
         if(idx >= 0)
         {
             m_configs[idx].stringVal = value;
@@ -943,7 +1027,7 @@ public:
 
         const int size = ArraySize(m_configs);
         ArrayResize(m_configs, size + 1);
-        m_configs[size].key = name;
+        m_configs[size].key = shortName;
         m_configs[size].stringVal = value;
         m_configs[size].doubleVal = StringToDouble(value);
         return true;
@@ -958,7 +1042,7 @@ public:
         }
 
         string matchedPrefix = "";
-        if(StringFind(sparam, m_prefix) == 0)
+        if(StringLen(m_prefix) > 0 && StringFind(sparam, m_prefix) == 0)
             matchedPrefix = m_prefix;
         else if(StringLen(m_basePrefix) > 0 && StringFind(sparam, m_basePrefix) == 0)
             matchedPrefix = m_basePrefix;
@@ -967,14 +1051,23 @@ public:
 
         const int prefixLen = StringLen(matchedPrefix);
         const string elementName = StringSubstr(sparam, prefixLen);
+        if(StringLen(elementName) == 0)
+            return;
 
         if(id == CHARTEVENT_OBJECT_CLICK)
         {
+            if(!IsDashboardButton(elementName))
+                return;
+
             ResetButton(elementName);
             DispatchButtonClick(elementName);
+            ResetButton(elementName);
         }
         else if(id == CHARTEVENT_OBJECT_ENDEDIT)
         {
+            if(FindEditField(elementName) < 0)
+                return;
+
             HandleEditCommit(elementName, sparam);
         }
     }
