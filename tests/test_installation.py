@@ -328,17 +328,28 @@ class TestInstallation(unittest.TestCase):
 
     def test_scenario_EDGE_PKG_02_destination_identical_to_source_aborts(self):
         """[EDGE-PKG-02] Aborts safely when destination resolves to source to prevent self-deletion."""
+        fake_host = Path(self.temp_dir.name) / "self-dest-project"
+        plugin_src = fake_host / ".agents" / "plugins" / "mql-developer"
+        plugin_src.mkdir(parents=True, exist_ok=True)
+        (plugin_src / "plugin.json").write_text('{"name": "mql-developer", "version": "1.0.0", "skills": ["./skills/mql-developer"]}', encoding="utf-8")
+        (plugin_src / "skills" / "mql-developer").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "skills" / "mql-developer" / "SKILL.md").write_text("---\nname: mql-developer\n---\n", encoding="utf-8")
+        (plugin_src / "include" / "MqlDeveloper").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "scripts").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "scripts" / "verify-mql.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        os.chmod(str(plugin_src / "scripts" / "verify-mql.sh"), 0o755)
+
         cmd = [
             "bash",
             str(INSTALL_SCRIPT),
             "--source",
-            str(PLUGIN_ROOT),
+            str(plugin_src),
             "--project",
-            str(PLUGIN_ROOT.parent.parent),
+            str(fake_host),
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            self.assertIn("identical", result.stderr.lower())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identical to source directory", result.stderr.lower())
 
     def test_scenario_EDGE_PKG_02_restricted_permissions_aborts_cleanly(self):
         """[EDGE-PKG-02] Restricted filesystem permissions are detected before writing."""
@@ -358,6 +369,184 @@ class TestInstallation(unittest.TestCase):
             self.assertIn("permission denied", result.stderr.lower())
         finally:
             os.chmod(ro_host, 0o755)
+
+    def test_scenario_EDGE_PKG_02_path_component_not_directory_aborts(self):
+        """[EDGE-PKG-02] Destination path component existing as regular file aborts safely."""
+        fake_host = Path(self.temp_dir.name) / "file-collision-project"
+        fake_host.mkdir(parents=True, exist_ok=True)
+        agents_file = fake_host / ".agents"
+        agents_file.write_text("collision-blocker", encoding="utf-8")
+
+        cmd = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--project",
+            str(fake_host),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stderr + result.stdout
+        self.assertTrue(
+            "collision" in output.lower() or "not a directory" in output.lower(),
+            f"Expected collision or not-a-directory diagnostic, got: {output}",
+        )
+        self.assertEqual(agents_file.read_text(encoding="utf-8"), "collision-blocker")
+
+    def test_scenario_EDGE_PKG_02_source_inside_destination_aborts(self):
+        """[EDGE-PKG-02] Destination containing the source directory aborts to prevent self-deletion."""
+        fake_host = Path(self.temp_dir.name) / "nested-dest-project"
+        plugin_src = fake_host / ".agents" / "plugins" / "mql-developer" / "nested-src"
+        plugin_src.mkdir(parents=True, exist_ok=True)
+        (plugin_src / "plugin.json").write_text('{"name": "mql-developer", "version": "1.0.0", "skills": ["./skills/mql-developer"]}', encoding="utf-8")
+        (plugin_src / "skills" / "mql-developer").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "skills" / "mql-developer" / "SKILL.md").write_text("---\nname: mql-developer\n---\n", encoding="utf-8")
+        (plugin_src / "include" / "MqlDeveloper").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "scripts").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "scripts" / "verify-mql.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        os.chmod(str(plugin_src / "scripts" / "verify-mql.sh"), 0o755)
+
+        cmd = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--source",
+            str(plugin_src),
+            "--project",
+            str(fake_host),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stderr + result.stdout
+        self.assertIn("source directory is inside destination directory", output.lower())
+
+    def test_scenario_EDGE_PKG_02_parent_path_broken_symlink_aborts(self):
+        """[EDGE-PKG-02] Destination path component existing as broken symlink aborts safely."""
+        fake_host = Path(self.temp_dir.name) / "broken-symlink-project"
+        fake_host.mkdir(parents=True, exist_ok=True)
+        broken_link = fake_host / ".agents"
+        os.symlink("/nonexistent/dangling/path", str(broken_link))
+
+        cmd = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--project",
+            str(fake_host),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stderr + result.stdout
+        self.assertTrue(
+            "collision" in output.lower() or "not a directory" in output.lower(),
+            f"Expected collision or not-a-directory diagnostic, got: {output}",
+        )
+
+    def test_scenario_EDGE_PKG_02_foreign_readonly_symlink_collision(self):
+        """[EDGE-PKG-02] Symlink pointing to read-only file aborts without force and replaces with force."""
+        dest_parent = self.host_project / ".agents" / "plugins"
+        dest_parent.mkdir(parents=True, exist_ok=True)
+        dest_link = dest_parent / "mql-developer"
+        os.symlink("/etc/os-release", str(dest_link))
+
+        cmd_no_force = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--symlink",
+            "--project",
+            str(self.host_project),
+        ]
+        res_no_force = subprocess.run(cmd_no_force, capture_output=True, text=True)
+        self.assertNotEqual(res_no_force.returncode, 0)
+        self.assertIn("collision", res_no_force.stderr.lower())
+        self.assertIn("pointing to", res_no_force.stderr.lower())
+
+        cmd_force = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--symlink",
+            "--force",
+            "--project",
+            str(self.host_project),
+        ]
+        res_force = subprocess.run(cmd_force, capture_output=True, text=True)
+        self.assertEqual(res_force.returncode, 0)
+        self.assertTrue(dest_link.is_symlink())
+        self.assertEqual(os.path.realpath(str(dest_link)), str(PLUGIN_ROOT.resolve()))
+
+    def test_scenario_EDGE_PKG_02_unsearchable_parent_aborts_cleanly(self):
+        """[EDGE-PKG-02] Target parent with unsearchable 000 permissions aborts cleanly without crash."""
+        unsearchable_host = Path(self.temp_dir.name) / "unsearchable-project"
+        target_parent = unsearchable_host / ".agents" / "plugins"
+        target_parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(str(target_parent), 0o000)
+
+        try:
+            cmd = [
+                "bash",
+                str(INSTALL_SCRIPT),
+                "--project",
+                str(unsearchable_host),
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("permission denied", result.stderr.lower())
+        finally:
+            os.chmod(str(target_parent), 0o755)
+
+    def test_scenario_EDGE_PKG_02_foreign_symlink_collision_aborts(self):
+        """[EDGE-PKG-02] Existing symlink pointing to an unrelated destination aborts without force."""
+        foreign_target = Path(self.temp_dir.name) / "unrelated-dir"
+        foreign_target.mkdir(parents=True, exist_ok=True)
+
+        plugin_dest_parent = self.host_project / ".agents" / "plugins"
+        plugin_dest_parent.mkdir(parents=True, exist_ok=True)
+        plugin_dest = plugin_dest_parent / "mql-developer"
+        os.symlink(str(foreign_target), str(plugin_dest))
+
+        cmd = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--project",
+            str(self.host_project),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("collision", result.stderr.lower())
+        self.assertTrue(plugin_dest.is_symlink())
+        self.assertEqual(os.readlink(str(plugin_dest)), str(foreign_target))
+
+    def test_scenario_EDGE_PKG_02_idempotent_symlink_reinstall_succeeds(self):
+        """[EDGE-PKG-02] Existing symlink pointing to source succeeds idempotently in symlink mode."""
+        cmd1 = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--symlink",
+            "--project",
+            str(self.host_project),
+        ]
+        res1 = subprocess.run(cmd1, capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0)
+
+        cmd2 = [
+            "bash",
+            str(INSTALL_SCRIPT),
+            "--symlink",
+            "--project",
+            str(self.host_project),
+        ]
+        res2 = subprocess.run(cmd2, capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0)
+        self.assertIn("already up to date", res2.stdout.lower())
+
+    def test_scenario_EDGE_PKG_02_install_test_collision_flag(self):
+        """[EDGE-PKG-02] Deterministic verification check: bash install.sh --test-collision exits 0."""
+        cmd = ["bash", str(INSTALL_SCRIPT), "--test-collision"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"install.sh --test-collision failed with code {result.returncode}:\n{result.stderr}\n{result.stdout}",
+        )
+        self.assertIn("collision", result.stdout.lower())
 
     def test_install_dry_run(self):
         """Deterministic verification check: bash install.sh --dry-run exits 0."""

@@ -15,6 +15,7 @@ SCOPE="project"
 PROJECT_PATH="."
 DRY_RUN="false"
 FORCE="false"
+TEST_COLLISION="false"
 
 print_header() {
     echo -e "${BLUE}${BOLD}=================================================================${NC}"
@@ -34,10 +35,12 @@ Options:
   --source <dir>        Override source directory containing plugin.json
   --force, -f           Overwrite existing target directory if collision detected
   --dry-run             Validate manifest and parameters without modifying filesystem
+  --test-collision      Run destination collision and permission pre-flight test suite
   --help, -h            Show this help message
 
 Examples:
   ./install.sh --dry-run
+  ./install.sh --test-collision
   ./install.sh --project ./my-trading-app
   ./install.sh --copy --project ./my-trading-app
   ./install.sh --force --project ./my-trading-app
@@ -161,13 +164,63 @@ validate_destination() {
     local mode="$4"
     local force="$5"
 
-    local src_real tgt_real
+    local src_real
     src_real="$(cd "$source_dir" 2>/dev/null && pwd -P || echo "$source_dir")"
-    tgt_real="$(cd "$target_dir" 2>/dev/null && pwd -P || echo "$target_dir")"
-    if [[ -n "$src_real" && -n "$tgt_real" && "$src_real" == "$tgt_real" ]]; then
+
+    local target_parent_real
+    if [[ -d "$target_parent" ]]; then
+        target_parent_real="$(cd "$target_parent" 2>/dev/null && pwd -P || echo "$target_parent")"
+    else
+        local anc="$target_parent"
+        local rel=""
+        while [[ ! -d "$anc" && "$anc" != "/" && "$anc" != "." ]]; do
+            rel="$(basename "$anc")${rel:+/}${rel}"
+            anc="$(dirname "$anc")"
+        done
+        local anc_real
+        anc_real="$(cd "$anc" 2>/dev/null && pwd -P || echo "$anc")"
+        if [[ -n "$rel" ]]; then
+            target_parent_real="${anc_real}/${rel}"
+        else
+            target_parent_real="$anc_real"
+        fi
+    fi
+
+    local target_name
+    target_name="$(basename "$target_dir")"
+    local target_physical="${target_parent_real}/${target_name}"
+
+    if [[ -n "$src_real" && "$target_physical" == "$src_real" ]]; then
         echo -e "${RED}Error: Target directory collision: Destination is identical to source directory: ${target_dir}${NC}" >&2
         return 1
     fi
+
+    if [[ -n "$src_real" && -n "$target_parent_real" && "$src_real" == "${target_physical}/"* ]]; then
+        echo -e "${RED}Error: Target directory collision: Source directory is inside destination directory: ${target_dir}${NC}" >&2
+        return 1
+    fi
+
+    if [[ ! -L "$target_dir" && -d "$target_dir" ]]; then
+        local tgt_real
+        tgt_real="$(cd "$target_dir" 2>/dev/null && pwd -P || echo "$target_dir")"
+        if [[ -n "$src_real" && -n "$tgt_real" && "$src_real" == "$tgt_real" ]]; then
+            echo -e "${RED}Error: Target directory collision: Destination is identical to source directory: ${target_dir}${NC}" >&2
+            return 1
+        fi
+        if [[ -n "$src_real" && -n "$tgt_real" && "$src_real" == "${tgt_real}/"* ]]; then
+            echo -e "${RED}Error: Target directory collision: Source directory is inside destination directory: ${target_dir}${NC}" >&2
+            return 1
+        fi
+    fi
+
+    local p="$target_parent"
+    while [[ -n "$p" && "$p" != "/" && "$p" != "." ]]; do
+        if [[ (-e "$p" || -L "$p") && ! -d "$p" ]]; then
+            echo -e "${RED}Error: Target path collision: Path component exists and is not a directory: ${p}${NC}" >&2
+            return 1
+        fi
+        p="$(dirname "$p")"
+    done
 
     local check_dir="$target_parent"
     while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
@@ -183,25 +236,25 @@ validate_destination() {
         return 1
     fi
 
-    if [[ -e "$target_dir" && ! -w "$target_dir" ]]; then
+    if [[ -d "$target_dir" && ! -L "$target_dir" && ! -w "$target_dir" ]]; then
         echo -e "${RED}Error: Permission denied: Target directory is not writable: ${target_dir}${NC}" >&2
         return 1
     fi
 
     if [[ -e "$target_dir" || -L "$target_dir" ]]; then
-        if [[ "$force" != "true" ]]; then
-            if [[ -L "$target_dir" ]]; then
-                local link_target
-                link_target="$(readlink "$target_dir")"
-                local link_real
-                link_real="$(cd "$(dirname "$link_target")" 2>/dev/null && cd "$link_target" 2>/dev/null && pwd -P || echo "$link_target")"
-                if [[ "$mode" == "symlink" && "$link_real" == "$src_real" ]]; then
-                    return 0
-                fi
+        if [[ -L "$target_dir" ]]; then
+            local link_target
+            link_target="$(readlink "$target_dir")"
+            local link_real
+            link_real="$(cd "$(dirname "$target_dir")" 2>/dev/null && cd "$link_target" 2>/dev/null && pwd -P || echo "$link_target")"
+            if [[ "$mode" == "symlink" && "$link_real" == "$src_real" ]]; then
+                return 0
+            fi
+            if [[ "$force" != "true" ]]; then
                 echo -e "${RED}Error: Target directory collision: Existing symlink at ${target_dir} pointing to ${link_target}. Use --force to overwrite.${NC}" >&2
                 return 1
             fi
-
+        elif [[ "$force" != "true" ]]; then
             if [[ -d "$target_dir" ]]; then
                 if [[ -n "$(ls -A "$target_dir" 2>/dev/null)" ]]; then
                     echo -e "${RED}Error: Target directory collision: Destination directory exists and is not empty: ${target_dir}. Aborting to protect existing files. Use --force to overwrite.${NC}" >&2
@@ -241,7 +294,7 @@ install_plugin() {
             local current_link
             current_link="$(readlink "${target_dir}")"
             local current_real src_real
-            current_real="$(cd "$(dirname "$current_link")" 2>/dev/null && cd "$current_link" 2>/dev/null && pwd -P || echo "$current_link")"
+            current_real="$(cd "$(dirname "${target_dir}")" 2>/dev/null && cd "$current_link" 2>/dev/null && pwd -P || echo "$current_link")"
             src_real="$(cd "$source_dir" 2>/dev/null && pwd -P || echo "$source_dir")"
             if [[ "$current_real" == "$src_real" ]]; then
                 echo -e "${GREEN}✔ Symlink already up to date: ${target_dir} -> ${source_dir}${NC}"
@@ -260,7 +313,7 @@ install_plugin() {
         rm -rf "${staging_dir}"
         mkdir -p "${staging_dir}"
 
-        trap 'rm -rf "${staging_dir}"' ERR
+        trap 'rm -rf "${staging_dir}"' ERR INT TERM HUP
 
         cp -r "${source_dir}/plugin.json" "${staging_dir}/"
         [[ -d "${source_dir}/agents" ]] && cp -r "${source_dir}/agents" "${staging_dir}/"
@@ -279,14 +332,206 @@ install_plugin() {
         fi
 
         mv "${staging_dir}" "${target_dir}"
-        trap - ERR
+        trap - ERR INT TERM HUP
         echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${target_dir}${NC}"
+    fi
+}
+
+run_collision_tests() {
+    local source_dir="$1"
+    echo -e "${BLUE}${BOLD}Running Destination Collision and Permission Pre-flight Test Suite...${NC}"
+
+    local test_temp
+    test_temp="$(mktemp -d -t mql-collision-test-XXXXXX)"
+    cleanup_collision_tests() {
+        if [[ -n "${test_temp:-}" && -d "${test_temp:-}" ]]; then
+            chmod -R 755 "${test_temp}" 2>/dev/null || true
+            rm -rf "${test_temp}" 2>/dev/null || true
+        fi
+    }
+    trap cleanup_collision_tests INT TERM
+
+    local failures=0
+
+    assert_status() {
+        local name="$1"
+        local expected="$2"
+        local actual="$3"
+        if [[ "$expected" == "$actual" ]]; then
+            echo -e "${GREEN}✔ ${name}${NC}"
+        else
+            echo -e "${RED}✘ ${name} (expected exit ${expected}, got ${actual})${NC}" >&2
+            failures=$((failures + 1))
+        fi
+    }
+
+    local t1_parent="${test_temp}/t1/plugins"
+    local t1_dest="${t1_parent}/mql-developer"
+    mkdir -p "$t1_dest"
+    echo "keepme" > "${t1_dest}/user_config.json"
+    set +e
+    validate_destination "$source_dir" "$t1_parent" "$t1_dest" "copy" "false" >/dev/null 2>&1
+    local t1_res=$?
+    set -e
+    assert_status "Non-empty destination directory collision aborts without --force" 1 "$t1_res"
+    if [[ ! -f "${t1_dest}/user_config.json" || "$(<"${t1_dest}/user_config.json")" != "keepme" ]]; then
+        echo -e "${RED}✘ User configuration corrupted in Test 1${NC}" >&2
+        failures=$((failures + 1))
+    fi
+
+    set +e
+    validate_destination "$source_dir" "$t1_parent" "$t1_dest" "copy" "true" >/dev/null 2>&1
+    local t2_res=$?
+    set -e
+    assert_status "Non-empty destination directory allowed with --force" 0 "$t2_res"
+
+    local t3_parent="${test_temp}/t3/plugins"
+    local t3_dest="${t3_parent}/mql-developer"
+    mkdir -p "$t3_parent"
+    touch "$t3_dest"
+    set +e
+    validate_destination "$source_dir" "$t3_parent" "$t3_dest" "copy" "false" >/dev/null 2>&1
+    local t3_res=$?
+    set -e
+    assert_status "Existing regular file destination collision aborts without --force" 1 "$t3_res"
+
+    local t4_parent="${test_temp}/t4/plugins"
+    local t4_dest="${t4_parent}/mql-developer"
+    local t4_other="${test_temp}/t4/other"
+    mkdir -p "$t4_parent" "$t4_other"
+    ln -s "$t4_other" "$t4_dest"
+    set +e
+    validate_destination "$source_dir" "$t4_parent" "$t4_dest" "symlink" "false" >/dev/null 2>&1
+    local t4_res=$?
+    set -e
+    assert_status "Existing symlink pointing elsewhere aborts without --force" 1 "$t4_res"
+
+    local t5_parent="${test_temp}/t5/plugins"
+    local t5_dest="${t5_parent}/mql-developer"
+    mkdir -p "$t5_parent"
+    ln -s "$source_dir" "$t5_dest"
+    set +e
+    validate_destination "$source_dir" "$t5_parent" "$t5_dest" "symlink" "false" >/dev/null 2>&1
+    local t5_res=$?
+    set -e
+    assert_status "Idempotent symlink re-installation succeeds without --force" 0 "$t5_res"
+
+    set +e
+    validate_destination "$source_dir" "$(dirname "$source_dir")" "$source_dir" "copy" "false" >/dev/null 2>&1
+    local t6_res=$?
+    set -e
+    assert_status "Destination identical to source directory aborts safely" 1 "$t6_res"
+
+    set +e
+    validate_destination "$source_dir" "$(dirname "$(dirname "$source_dir")")" "$(dirname "$source_dir")" "copy" "false" >/dev/null 2>&1
+    local t7_res=$?
+    set -e
+    assert_status "Source directory inside destination directory aborts safely" 1 "$t7_res"
+
+    local t8_root="${test_temp}/t8"
+    mkdir -p "$t8_root"
+    touch "${t8_root}/file-blocker"
+    set +e
+    validate_destination "$source_dir" "${t8_root}/file-blocker/plugins" "${t8_root}/file-blocker/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    local t8_res=$?
+    set -e
+    assert_status "Parent path component existing as regular file aborts safely" 1 "$t8_res"
+
+    local t9_root="${test_temp}/t9"
+    local t9_ro="${t9_root}/readonly_parent"
+    mkdir -p "$t9_ro"
+    chmod 555 "$t9_ro"
+    set +e
+    validate_destination "$source_dir" "${t9_ro}/plugins" "${t9_ro}/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    local t9_res=$?
+    chmod 755 "$t9_ro"
+    set -e
+    assert_status "Restricted write permission on parent path aborts cleanly" 1 "$t9_res"
+
+    local t10_parent="${test_temp}/t10/plugins"
+    local t10_dest="${t10_parent}/mql-developer"
+    mkdir -p "$t10_dest"
+    chmod 555 "$t10_dest"
+    set +e
+    validate_destination "$source_dir" "$t10_parent" "$t10_dest" "copy" "true" >/dev/null 2>&1
+    local t10_res=$?
+    chmod 755 "$t10_dest"
+    set -e
+    assert_status "Restricted write permission on target directory aborts cleanly" 1 "$t10_res"
+
+    local t11_project="${test_temp}/t11"
+    local t11_parent="${t11_project}/.agents/plugins"
+    local t11_dest="${t11_parent}/mql-developer"
+    mkdir -p "$t11_dest"
+    echo "protected" > "${t11_dest}/secret.env"
+    set +e
+    bash "${BASH_SOURCE[0]}" --source "$source_dir" --copy --project "$t11_project" >/dev/null 2>&1
+    local t11_res=$?
+    set -e
+    local staging_leftover
+    staging_leftover="$(find "$t11_project" -name ".${PLUGIN_NAME}.staging.*" 2>/dev/null || true)"
+    if [[ $t11_res -ne 0 && -z "$staging_leftover" && -f "${t11_dest}/secret.env" && "$(<"${t11_dest}/secret.env")" == "protected" ]]; then
+        echo -e "${GREEN}✔ Atomic staging protection verified with zero orphaned partial clones${NC}"
+    else
+        echo -e "${RED}✘ Staging directory orphaned or existing files modified in Test 11${NC}" >&2
+        failures=$((failures + 1))
+    fi
+
+    local t12_root="${test_temp}/t12"
+    mkdir -p "$t12_root"
+    ln -s "${t12_root}/nonexistent" "${t12_root}/broken-link"
+    set +e
+    validate_destination "$source_dir" "${t12_root}/broken-link/plugins" "${t12_root}/broken-link/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    local t12_res=$?
+    set -e
+    assert_status "Parent path component existing as broken symlink aborts safely" 1 "$t12_res"
+
+    local t13_parent="${test_temp}/t13/plugins"
+    local t13_dest="${t13_parent}/mql-developer"
+    mkdir -p "$t13_parent"
+    ln -s /etc/os-release "$t13_dest"
+    set +e
+    validate_destination "$source_dir" "$t13_parent" "$t13_dest" "symlink" "false" >/dev/null 2>&1
+    local t13_res=$?
+    set -e
+    assert_status "Existing symlink pointing to read-only target aborts without --force" 1 "$t13_res"
+
+    set +e
+    validate_destination "$source_dir" "$t13_parent" "$t13_dest" "symlink" "true" >/dev/null 2>&1
+    local t14_res=$?
+    set -e
+    assert_status "Existing symlink pointing to read-only target allowed with --force" 0 "$t14_res"
+
+    local t15_root="${test_temp}/t15"
+    local t15_parent="${t15_root}/unsearchable_parent"
+    mkdir -p "$t15_parent"
+    chmod 000 "$t15_parent"
+    set +e
+    validate_destination "$source_dir" "$t15_parent" "${t15_parent}/mql-developer" "copy" "false" >/dev/null 2>&1
+    local t15_res=$?
+    chmod 755 "$t15_parent"
+    set -e
+    assert_status "Inaccessible target directory parent aborts cleanly" 1 "$t15_res"
+
+    echo -e "${BLUE}${BOLD}=================================================================${NC}"
+    cleanup_collision_tests
+    trap - INT TERM
+    if [[ $failures -eq 0 ]]; then
+        echo -e "${GREEN}${BOLD}✔ All destination collision and permission pre-flight tests passed successfully.${NC}"
+        return 0
+    else
+        echo -e "${RED}${BOLD}✘ Destination collision test suite failed with ${failures} failure(s).${NC}" >&2
+        return 1
     fi
 }
 
 main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --test-collision)
+                TEST_COLLISION="true"
+                shift
+                ;;
             --global)
                 SCOPE="global"
                 shift
@@ -337,6 +582,12 @@ main() {
     done
 
     SOURCE_DIR="$(cd "$SOURCE_DIR" 2>/dev/null && pwd || echo "$SOURCE_DIR")"
+
+    if [[ "$TEST_COLLISION" == "true" ]]; then
+        run_collision_tests "$SOURCE_DIR"
+        exit 0
+    fi
+
     local manifest_file="${SOURCE_DIR}/plugin.json"
 
     validate_manifest "$manifest_file" "$SOURCE_DIR"
