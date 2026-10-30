@@ -184,6 +184,7 @@ Common backtesting pitfalls that invalidate live execution performance:
 
 ---
 
+<a id="references"></a>
 ## Cross-Reference & Architectural Alignment
 
 - **Parent Skill Guide**: [MQL Developer Skill Guide](../SKILL.md)

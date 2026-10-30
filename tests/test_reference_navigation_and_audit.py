@@ -308,6 +308,136 @@ class TestReferenceNavigationAndAudit(unittest.TestCase):
             self.assertIn("bad.md:2", bad_result.stdout + bad_result.stderr)
             self.assertIn("MarketInfo", bad_result.stdout + bad_result.stderr)
 
+    def test_scenario_EDGE_REF_02_all_progressive_disclosure_links_and_anchors_resolve(self):
+        """[EDGE-REF-02] All progressive disclosure links in SKILL.md and reference documents resolve to valid file targets and existing anchors."""
+        from scripts.audit_references import scan_markdown_links_and_anchors
+
+        skill_dirs = get_skill_dirs()
+        self.assertTrue(len(skill_dirs) > 0, "No skill directories found")
+
+        for skill_dir in skill_dirs:
+            skill_md = skill_dir / "SKILL.md"
+            self.assertTrue(skill_md.is_file(), f"SKILL.md missing at {skill_md}")
+            content = skill_md.read_text(encoding="utf-8")
+            violations = scan_markdown_links_and_anchors(content, str(skill_md), base_dir=skill_dir)
+            self.assertEqual(
+                violations,
+                [],
+                f"Link/anchor violations detected in {skill_md}: {[str(v) for v in violations]}",
+            )
+
+            ref_dir = skill_dir / "references"
+            for ref_name in EXPECTED_FILES:
+                ref_path = ref_dir / ref_name
+                self.assertTrue(ref_path.is_file(), f"Reference missing at {ref_path}")
+                ref_content = ref_path.read_text(encoding="utf-8")
+                ref_violations = scan_markdown_links_and_anchors(ref_content, str(ref_path), base_dir=ref_dir)
+                self.assertEqual(
+                    ref_violations,
+                    [],
+                    f"Link/anchor violations detected in {ref_path}: {[str(v) for v in ref_violations]}",
+                )
+
+    def test_scenario_EDGE_REF_02_broken_link_detection(self):
+        """[EDGE-REF-02] Scanner flags relative links pointing to non-existent markdown files as verification failure."""
+        from scripts.audit_references import scan_markdown_links_and_anchors
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            test_doc = base / "doc.md"
+            test_doc.write_text(
+                "# Title\n\n[Valid](./doc.md)\n[Missing](./nonexistent.md)\n",
+                encoding="utf-8",
+            )
+            violations = scan_markdown_links_and_anchors(
+                test_doc.read_text(encoding="utf-8"),
+                str(test_doc),
+                base_dir=base,
+            )
+            self.assertEqual(len(violations), 1)
+            self.assertIn("nonexistent.md", violations[0].message)
+            self.assertEqual(violations[0].line, 4)
+
+    def test_scenario_EDGE_REF_02_missing_anchor_detection(self):
+        """[EDGE-REF-02] Scanner flags relative links pointing to non-existent anchors in target file or locally."""
+        from scripts.audit_references import scan_markdown_links_and_anchors
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            target = base / "target.md"
+            target.write_text("# Target Section\n\nContent here.\n", encoding="utf-8")
+
+            source = base / "source.md"
+            source.write_text(
+                "# Source\n\n[Good Target](target.md#target-section)\n[Bad Target Anchor](target.md#ghost-heading)\n[Bad Local Anchor](#ghost-local)\n",
+                encoding="utf-8",
+            )
+            violations = scan_markdown_links_and_anchors(
+                source.read_text(encoding="utf-8"),
+                str(source),
+                base_dir=base,
+            )
+            self.assertEqual(len(violations), 2)
+            self.assertTrue(any("ghost-heading" in v.message for v in violations))
+            self.assertTrue(any("ghost-local" in v.message for v in violations))
+
+    def test_scenario_EDGE_REF_02_glossary_anchor_validation_and_missing_term_detection(self):
+        """[EDGE-REF-02] Scanner validates glossary term anchors and flags missing glossary anchors as verification failure."""
+        from scripts.audit_references import scan_markdown_links_and_anchors
+
+        skill_dirs = get_skill_dirs()
+        for skill_dir in skill_dirs:
+            ref_dir = skill_dir / "references"
+            glossary_path = (ref_dir / "../../../GLOSSARY.md").resolve()
+            self.assertTrue(glossary_path.is_file(), f"Glossary missing at {glossary_path}")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir)
+                valid_doc = f"# Test\n\n[EA]({glossary_path}#expert-advisor-ea)\n"
+                v_valid = scan_markdown_links_and_anchors(valid_doc, str(base / "valid.md"), base_dir=base)
+                self.assertEqual(v_valid, [], f"Valid glossary anchor flagged unexpectedly: {v_valid}")
+
+                invalid_doc = f"# Test\n\n[Fake]({glossary_path}#non-existent-trading-term)\n"
+                v_invalid = scan_markdown_links_and_anchors(invalid_doc, str(base / "invalid.md"), base_dir=base)
+                self.assertEqual(len(v_invalid), 1, "Missing glossary anchor must be flagged as a verification failure")
+                self.assertIn("non-existent-trading-term", v_invalid[0].message)
+
+    def test_scenario_EDGE_REF_02_seam_target_references_anchor_resolves(self):
+        """[EDGE-REF-02] Architectural seam skills/mql-developer/references/mql4-core.md#references resolves cleanly."""
+        from scripts.audit_references import scan_markdown_links_and_anchors
+
+        skill_dirs = get_skill_dirs()
+        for skill_dir in skill_dirs:
+            mql4_core = skill_dir / "references" / "mql4-core.md"
+            self.assertTrue(mql4_core.is_file(), f"mql4-core.md missing at {mql4_core}")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir)
+                test_doc = f"# Test\n\n[Core References]({mql4_core}#references)\n"
+                violations = scan_markdown_links_and_anchors(test_doc, str(base / "test.md"), base_dir=base)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"Architectural seam {mql4_core}#references failed anchor resolution: {violations}",
+                )
+
+    def test_scenario_EDGE_REF_02_cli_check_links_execution(self):
+        """[EDGE-REF-02] CLI audit script execution with --check-links validates repository links and returns exit code 0."""
+        script_path = PLUGIN_ROOT / "scripts" / "audit_references.py"
+        self.assertTrue(script_path.is_file(), f"Audit script missing at {script_path}")
+
+        skill_dir = PLUGIN_ROOT / "skills" / "mql-developer"
+        result = subprocess.run(
+            [sys.executable, str(script_path), "--path", str(skill_dir), "--check-links"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"audit_references.py --check-links failed: {result.stderr}\n{result.stdout}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

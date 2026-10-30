@@ -331,6 +331,7 @@ public:
 
 ---
 
+<a id="references"></a>
 ## Cross-Reference & Architectural Alignment
 
 - **Parent Skill Guide**: [MQL Developer Skill Guide](../SKILL.md)
