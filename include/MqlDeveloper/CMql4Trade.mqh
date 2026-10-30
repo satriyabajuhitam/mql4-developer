@@ -19,7 +19,7 @@ public:
         : m_magic(0),
           m_slippage(3),
           m_retryCount(3),
-          m_mutexTimeoutMs(2000),
+          m_mutexTimeoutMs(5000),
           m_forceEcn(false),
           m_lastError(0)
     {
@@ -36,6 +36,7 @@ public:
     ulong    GetMagicNumber(void) const          { return m_magic; }
     int      GetSlippage(void) const             { return m_slippage; }
     int      GetRetryCount(void) const           { return m_retryCount; }
+    int      GetMutexTimeoutMs(void) const       { return m_mutexTimeoutMs; }
     int      GetLastError(void) const            { return m_lastError; }
     bool     GetForceEcn(void) const             { return m_forceEcn; }
 
@@ -49,9 +50,33 @@ public:
         return (m_forceEcn || IsMarketExecution(symbol));
     }
 
-    virtual bool AcquireTradeMutex(const int timeoutMs = 2000)
+    virtual bool WaitForTradeContext(const int timeoutMs = 0)
     {
+        const int maxTimeout = (timeoutMs > 0) ? timeoutMs : m_mutexTimeoutMs;
+        const uint startTick = GetTickCount();
+        int delay = 100;
+
+        while (IsTradeContextBusy())
+        {
+            if ((int)(GetTickCount() - startTick) >= maxTimeout)
+            {
+                m_lastError = ERR_TRADE_CONTEXT_BUSY;
+                PrintFormat("CRITICAL: Trade context mutex acquisition timed out after %d ms. Terminal error: %d", maxTimeout, m_lastError);
+                return false;
+            }
+
+            if (!IsTesting())
+                Sleep(delay);
+
+            delay = MathMin(delay * 2, 2000);
+        }
+
         return true;
+    }
+
+    virtual bool AcquireTradeMutex(const int timeoutMs = 0)
+    {
+        return WaitForTradeContext(timeoutMs);
     }
 
     virtual void ReleaseTradeMutex(void)
@@ -206,9 +231,13 @@ public:
 
     virtual bool ModifyStops(const int ticket, const double sl, const double tp)
     {
+        if (!AcquireTradeMutex(m_mutexTimeoutMs))
+            return false;
+
         if (!OrderSelect(ticket, SELECT_BY_TICKET))
         {
             m_lastError = ::GetLastError();
+            ReleaseTradeMutex();
             return false;
         }
 
@@ -223,6 +252,7 @@ public:
         {
             PrintFormat("ModifyStops rejected: Proposed stops violate StopLevel or FreezeLevel for Ticket #%I64u on %s.", (ulong)ticket, symbol);
             m_lastError = 130;
+            ReleaseTradeMutex();
             return false;
         }
 
@@ -232,9 +262,11 @@ public:
         {
             m_lastError = ::GetLastError();
             PrintFormat("OrderModify failed for Ticket #%I64u. Error: %d", (ulong)ticket, m_lastError);
+            ReleaseTradeMutex();
             return false;
         }
 
+        ReleaseTradeMutex();
         return true;
     }
 
@@ -246,12 +278,16 @@ public:
 
         for (int attempt = 1; attempt <= m_retryCount; attempt++)
         {
+            if (!AcquireTradeMutex(m_mutexTimeoutMs))
+                return false;
+
             RefreshRates();
 
             if (!VerifyStops(symbol, cmd, normalizedSL, normalizedTP))
             {
                 PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Stop/freeze distance violated on attempt %d/%d.",
                             (ulong)ticket, symbol, attempt, m_retryCount);
+                ReleaseTradeMutex();
                 Sleep(100);
                 continue;
             }
@@ -261,12 +297,15 @@ public:
                 m_lastError = ::GetLastError();
                 PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. OrderSelect failed: %d",
                             (ulong)ticket, symbol, m_lastError);
+                ReleaseTradeMutex();
                 Sleep(100);
                 continue;
             }
 
             ResetLastError();
             const bool success = OrderModify(ticket, OrderOpenPrice(), normalizedSL, normalizedTP, 0, clrNONE);
+            ReleaseTradeMutex();
+
             if (success)
                 return true;
 
@@ -281,12 +320,17 @@ public:
 
     virtual bool EmergencyClose(const int ticket, const double lots, const string symbol, const int cmd)
     {
+        if (!AcquireTradeMutex(m_mutexTimeoutMs))
+            return false;
+
         RefreshRates();
         const double closePrice = (cmd == OP_BUY) ? SymbolInfoDouble(symbol, SYMBOL_BID)
                                                   : SymbolInfoDouble(symbol, SYMBOL_ASK);
 
         ResetLastError();
         const bool closed = OrderClose(ticket, lots, closePrice, m_slippage * 2, clrRed);
+        ReleaseTradeMutex();
+
         if (!closed)
         {
             m_lastError = ::GetLastError();
@@ -303,8 +347,15 @@ public:
 
     virtual bool Close(const int ticket, const double lots = 0.0)
     {
-        if (!OrderSelect(ticket, SELECT_BY_TICKET))
+        if (!AcquireTradeMutex(m_mutexTimeoutMs))
             return false;
+
+        if (!OrderSelect(ticket, SELECT_BY_TICKET))
+        {
+            m_lastError = ::GetLastError();
+            ReleaseTradeMutex();
+            return false;
+        }
 
         const string symbol = OrderSymbol();
         const int cmd = OrderType();
@@ -315,12 +366,54 @@ public:
                                                   : SymbolInfoDouble(symbol, SYMBOL_ASK);
 
         ResetLastError();
-        return OrderClose(ticket, closeLots, closePrice, m_slippage, clrNONE);
+        const bool closed = OrderClose(ticket, closeLots, closePrice, m_slippage, clrNONE);
+        if (!closed)
+            m_lastError = ::GetLastError();
+
+        ReleaseTradeMutex();
+        return closed;
     }
 
     virtual bool CloseAll(const string symbol = "", const int magic = -1)     { return false; }
     virtual bool CloseAllBuy(const string symbol = "", const int magic = -1)  { return false; }
     virtual bool CloseAllSell(const string symbol = "", const int magic = -1) { return false; }
 
-    virtual double NormalizeLots(const string symbol, const double rawLots)   { return rawLots; }
+    virtual double NormalizeLots(const string symbol, const double rawLots)
+    {
+        const double lotStep = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+        const double minLot  = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+        const double maxLot  = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+
+        const double effectiveMin = (minLot > 0.0) ? minLot : 0.01;
+        const double effectiveMax = (maxLot > 0.0) ? maxLot : 0.0;
+
+        if (rawLots != rawLots || rawLots <= 0.0)
+            return effectiveMin;
+
+        if (lotStep <= 0.0)
+        {
+            if (rawLots < effectiveMin)
+                return effectiveMin;
+            if (effectiveMax > 0.0 && rawLots > effectiveMax)
+                return effectiveMax;
+            return rawLots;
+        }
+
+        const int lotDigits = (int)MathMax(0.0, MathCeil(-MathLog10(lotStep) - 1e-7));
+        const double steps = MathFloor((rawLots / lotStep) + 1e-7);
+        double normalized = NormalizeDouble(steps * lotStep, lotDigits);
+
+        if (normalized < effectiveMin)
+            normalized = effectiveMin;
+        if (effectiveMax > 0.0 && normalized > effectiveMax)
+            normalized = effectiveMax;
+
+        return normalized;
+    }
+
+    virtual double NormalizeLots(const double rawLots)
+    {
+        return NormalizeLots(_Symbol, rawLots);
+    }
 };
+
