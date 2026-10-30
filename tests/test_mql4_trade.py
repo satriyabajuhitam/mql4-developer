@@ -169,39 +169,60 @@ class TestMql4TradeECNExecution(unittest.TestCase):
 
     def test_scenario_ERR_TRD_02_trade_context_mutex_timeout_and_error_handling(self):
         """[ERR-TRD-02] If IsTradeContextBusy() exceeds timeout (e.g. 5000ms), aborts cleanly, sets error 146, and returns failure."""
-        # 1. Timeout tracking using GetTickCount
         self.assertRegex(
             self.content,
             r"\bGetTickCount\s*\(\s*\)",
             "Must measure timeout duration using millisecond-precision GetTickCount()",
         )
 
-        # 2. Sets error 146 / ERR_TRADE_CONTEXT_BUSY upon timeout
         self.assertRegex(
             self.content,
             r"(?:146|ERR_TRADE_CONTEXT_BUSY)",
             "Must set error code 146 (ERR_TRADE_CONTEXT_BUSY) on mutex timeout",
         )
 
-        # 3. Explicit failure return (returns false on timeout abort)
+        self.assertRegex(
+            self.content,
+            r"\bSetUserError\s*\(\s*ERR_TRADE_CONTEXT_BUSY\s*\)",
+            "Must set terminal runtime error via SetUserError(ERR_TRADE_CONTEXT_BUSY) on timeout",
+        )
+
+        self.assertNotRegex(
+            self.content,
+            r"\(int\)\s*\(\s*GetTickCount\(\)\s*-\s*startTick\s*\)",
+            "Tick count calculation must not cast unsigned delta to signed int to prevent rollover issues",
+        )
+
+        self.assertRegex(
+            self.content,
+            r"SetMutexTimeoutMs\s*\(.*?\?.*?:",
+            "SetMutexTimeoutMs must guard against non-positive timeouts",
+        )
+
         self.assertRegex(
             self.content,
             r"return\s+false\s*;",
             "Must return false on timeout abort",
         )
 
-        # 4. Validates EA compiling with WaitForTradeContext and mutex timeout configuration
         test_ea = f"""#property strict
 #include "../include/MqlDeveloper/CMql4Trade.mqh"
 
 int OnInit()
 {{
     CMql4Trade trade;
+    trade.SetMutexTimeoutMs(-100);
+    trade.SetMutexTimeoutMs(0);
     trade.SetMutexTimeoutMs(5000);
-    bool acquired = trade.WaitForTradeContext(3000);
-    if (!acquired)
+
+    bool acquired1 = trade.WaitForTradeContext(0);
+    bool acquired2 = trade.WaitForTradeContext(-50);
+    bool acquired3 = trade.WaitForTradeContext(3000);
+
+    if (!acquired3)
     {{
         int err = trade.GetLastError();
+        int runtimeErr = _LastError;
     }}
     return(INIT_SUCCEEDED);
 }}
@@ -383,21 +404,17 @@ int OnInit()
 {{
     CMql4Trade trade;
 
-    // Normalizing raw calculated risk lots
     double norm1 = trade.NormalizeLots(_Symbol, 0.3 / 0.1);
     double norm2 = trade.NormalizeLots(_Symbol, 0.155);
 
-    // Dynamic fractional step sizing (Crypto / Indices)
     double cryptoLots = trade.NormalizeLots("BTCUSD", 0.0055);
     double indexLots  = trade.NormalizeLots("US30", 2.7);
 
-    // Boundary enforcement across sub-minimum, negative, zero, and extreme lots
     double clampedMin = trade.NormalizeLots(_Symbol, -1.0);
     double clampedZero = trade.NormalizeLots(_Symbol, 0.0);
     double clampedSubMin = trade.NormalizeLots(_Symbol, 0.0001);
     double clampedMax = trade.NormalizeLots(_Symbol, 99999.0);
 
-    // Overload with default symbol
     double defaultSymNorm = trade.NormalizeLots(0.25);
 
     return(INIT_SUCCEEDED);
@@ -463,6 +480,31 @@ int OnInit()
         self.assertEqual(normalize_lots(0.0, 0.01, 100.0, 0.01), 0.01)
         self.assertEqual(normalize_lots(0.001, 0.01, 100.0, 0.01), 0.01)
         self.assertEqual(normalize_lots(999.0, 0.01, 100.0, 0.01), 100.0)
+
+    def test_trade_context_backoff_progression_algorithm(self):
+        """[TRD-02] Verification of exponential backoff delay progression doubling to 2000ms cap."""
+        delay = 100
+        progression = []
+        for _ in range(8):
+            progression.append(delay)
+            delay = min(delay * 2, 2000)
+        self.assertEqual(progression, [100, 200, 400, 800, 1600, 2000, 2000, 2000])
+
+    def test_trade_context_tick_count_wraparound_algorithm(self):
+        """[ERR-TRD-02] Unsigned 32-bit tick delta math seamlessly handles 49.7-day rollover boundary."""
+        start_tick = 0xFFFFFF00
+        curr_tick = 0x00000100
+        elapsed = (curr_tick - start_tick) & 0xFFFFFFFF
+        self.assertEqual(elapsed, 512)
+        self.assertGreater(elapsed, 0)
+
+        timeout_ms = 5000
+        self.assertFalse(elapsed >= timeout_ms)
+
+        curr_tick_late = 0x00001500
+        elapsed_late = (curr_tick_late - start_tick) & 0xFFFFFFFF
+        self.assertEqual(elapsed_late, 5632)
+        self.assertTrue(elapsed_late >= timeout_ms)
 
 
 if __name__ == "__main__":

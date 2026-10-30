@@ -30,7 +30,7 @@ public:
     void     SetMagicNumber(const ulong magic)   { m_magic = magic; }
     void     SetSlippage(const int slippage)     { m_slippage = slippage; }
     void     SetRetryCount(const int retries)    { m_retryCount = (retries > 0) ? retries : 1; }
-    void     SetMutexTimeoutMs(const int ms)     { m_mutexTimeoutMs = ms; }
+    void     SetMutexTimeoutMs(const int ms)     { m_mutexTimeoutMs = (ms > 0) ? ms : 5000; }
     void     SetForceEcn(const bool force)       { m_forceEcn = force; }
 
     ulong    GetMagicNumber(void) const          { return m_magic; }
@@ -52,16 +52,19 @@ public:
 
     virtual bool WaitForTradeContext(const int timeoutMs = 0)
     {
-        const int maxTimeout = (timeoutMs > 0) ? timeoutMs : m_mutexTimeoutMs;
+        const uint effectiveTimeout = (timeoutMs > 0) ? (uint)timeoutMs : (uint)((m_mutexTimeoutMs > 0) ? m_mutexTimeoutMs : 5000);
         const uint startTick = GetTickCount();
         int delay = 100;
 
         while (IsTradeContextBusy())
         {
-            if ((int)(GetTickCount() - startTick) >= maxTimeout)
+            // Unsigned 32-bit tick delta guarantees seamless duration measurement across GetTickCount() 49.7-day rollover.
+            const uint elapsed = GetTickCount() - startTick;
+            if (elapsed >= effectiveTimeout)
             {
                 m_lastError = ERR_TRADE_CONTEXT_BUSY;
-                PrintFormat("CRITICAL: Trade context mutex acquisition timed out after %d ms. Terminal error: %d", maxTimeout, m_lastError);
+                SetUserError(ERR_TRADE_CONTEXT_BUSY);
+                PrintFormat("CRITICAL: Trade context mutex acquisition timed out after %u ms. Terminal error: %d", effectiveTimeout, m_lastError);
                 return false;
             }
 
@@ -187,10 +190,7 @@ public:
     virtual int ExecuteOrder(const string symbol, const int cmd, const double lots, const double price, const double sl = 0.0, const double tp = 0.0, const string comment = "")
     {
         if (!AcquireTradeMutex(m_mutexTimeoutMs))
-        {
-            m_lastError = 146;
             return -1;
-        }
 
         const bool isEcnAccount = IsEcn(symbol);
         int ticket = -1;
