@@ -253,6 +253,176 @@ int OnInit()
             if os.path.exists(log_path):
                 os.remove(log_path)
 
+    def test_scenario_GUI_02_chartevent_routing_and_input_sanitization(self):
+        """
+        [GUI-02] OnChartEvent routes click events to action callbacks, resetting button state,
+        and sanitizes numeric edit field entries before applying them to configuration.
+        """
+        self.assertIn("#include \"CMql4Trade.mqh\"", self.dashboard_content, "CChartDashboard must include CMql4Trade.mqh for trade action integration")
+        self.assertIn("CHARTEVENT_OBJECT_CLICK", self.dashboard_content, "Must handle CHARTEVENT_OBJECT_CLICK in OnEvent")
+        self.assertIn("CHARTEVENT_OBJECT_ENDEDIT", self.dashboard_content, "Must handle CHARTEVENT_OBJECT_ENDEDIT in OnEvent")
+        self.assertIn("ResetButton", self.dashboard_content, "Must reset button state on click")
+        self.assertIn("SetTradeManager", self.dashboard_content, "Must support trade manager attachment")
+        self.assertIn("RegisterAction", self.dashboard_content, "Must support registering button action callbacks")
+
+        test_mql = f"""#property strict
+#include "../include/MqlDeveloper/CChartDashboard.mqh"
+
+bool g_actionCalled = false;
+void OnTestAction(void)
+{{
+   g_actionCalled = true;
+}}
+
+int OnInit()
+{{
+   CChartDashboard dashboard;
+   CMql4Trade trade;
+
+   if(!dashboard.Init(0, 0, "TestDash_"))
+      return INIT_FAILED;
+
+   dashboard.SetTradeManager(&trade);
+
+   if(!dashboard.Create(10, 20, 260, 200, "Interactive Dashboard"))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateButton("btn_exec", 20, 60, 100, 28, "Execute", clrSteelBlue))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateEdit("edt_lots", 130, 60, 90, 28, "0.10", C'40,44,52', clrWhite, 9, "Segoe UI", false))
+      return INIT_FAILED;
+
+   dashboard.RegisterAction("btn_exec", OnTestAction);
+   dashboard.RegisterTradeAction("btn_close_all", DASHBOARD_ACTION_CLOSE_ALL);
+   dashboard.RegisterTradeAction("btn_pause", DASHBOARD_ACTION_PAUSE_TRADING);
+   dashboard.RegisterEditField("edt_lots", 0.10, 0.01, 50.0, 2);
+
+   long lp = 0;
+   double dp = 0.0;
+   string spForeign = "Foreign_btn_exec";
+   string spExec = "TestDash_btn_exec";
+   string spPause = "TestDash_btn_pause";
+   string spLots = "TestDash_edt_lots";
+
+   // Foreign prefix must be ignored
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, lp, dp, spForeign);
+
+   // Matching prefix click event routes to action and resets button
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, lp, dp, spExec);
+
+   // Trade action routing
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, lp, dp, spPause);
+   if(!dashboard.IsTradingPaused())
+      return INIT_FAILED;
+
+   // Overload with string parameter
+   dashboard.OnEvent(CHARTEVENT_OBJECT_CLICK, "TestDash_btn_exec");
+
+   // Edit field sanitization and configuration application
+   dashboard.OnEvent(CHARTEVENT_OBJECT_ENDEDIT, lp, dp, spLots);
+   double configuredLots = dashboard.GetConfigValue("edt_lots", 0.0);
+   if(configuredLots <= 0.0)
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_mql)
+            temp_path = tf.name
+
+        try:
+            proc = self._run_harness(temp_path, strict=True)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Interactive event routing test failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+
+    def test_scenario_ERR_GUI_01_input_validation_failure_and_rollback(self):
+        """
+        [ERR-GUI-01] Invalid alphanumeric or out-of-bounds inputs to edit fields are detected,
+        rejected, reverted to the last valid value, and trigger an on-chart alert notice.
+        """
+        self.assertIn("Alert(", self.dashboard_content, "Must trigger on-chart Alert notice on validation failure")
+        self.assertIn("lastValid", self.dashboard_content, "Must maintain last valid value for rollback")
+
+        test_mql = f"""#property strict
+#include "../include/MqlDeveloper/CChartDashboard.mqh"
+
+int OnInit()
+{{
+   CChartDashboard dashboard;
+   if(!dashboard.Init(0, 0, "TestDash_"))
+      return INIT_FAILED;
+
+   if(!dashboard.Create(10, 20, 260, 200, "Validation Dashboard"))
+      return INIT_FAILED;
+
+   if(!dashboard.CreateEdit("edt_risk", 20, 60, 100, 28, "2.0", C'40,44,52', clrWhite, 9, "Segoe UI", false))
+      return INIT_FAILED;
+
+   dashboard.RegisterEditField("edt_risk", 2.0, 0.5, 10.0, 1);
+
+   // Direct method validation testing
+   if(!dashboard.ValidateInput("edt_risk", "5.0"))
+      return INIT_FAILED;
+
+   // Alphanumeric failure detection
+   if(dashboard.ValidateInput("edt_risk", "invalid_text"))
+      return INIT_FAILED;
+
+   // Negative value failure detection
+   if(dashboard.ValidateInput("edt_risk", "-2.5"))
+      return INIT_FAILED;
+
+   // Out-of-bounds upper limit failure detection
+   if(dashboard.ValidateInput("edt_risk", "25.0"))
+      return INIT_FAILED;
+
+   // Out-of-bounds lower limit failure detection
+   if(dashboard.ValidateInput("edt_risk", "0.1"))
+      return INIT_FAILED;
+
+   long lp = 0;
+   double dp = 0.0;
+   string spRisk = "TestDash_edt_risk";
+
+   // Rollback verification on invalid input event
+   dashboard.OnEvent(CHARTEVENT_OBJECT_ENDEDIT, lp, dp, spRisk);
+   dashboard.OnEvent(CHARTEVENT_OBJECT_ENDEDIT, "TestDash_edt_risk");
+
+   if(dashboard.GetEditValue("edt_risk") != 2.0)
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}}
+"""
+        with tempfile.NamedTemporaryFile(dir=str(PLUGIN_ROOT / "tests"), suffix=".mq4", mode="w", encoding="utf-8", delete=False) as tf:
+            tf.write(test_mql)
+            temp_path = tf.name
+
+        try:
+            proc = self._run_harness(temp_path, strict=True)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Validation failure and rollback test failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
+            )
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            log_path = temp_path.replace(".mq4", ".log")
+            if os.path.exists(log_path):
+                os.remove(log_path)
+
     def test_clean_comment_discipline_fowler_smell_13_ban(self):
         """
         Audit CChartDashboard.mqh for Fowler Code Smell #13 (ban on obvious comments narrating syntax).
@@ -279,3 +449,4 @@ int OnInit()
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1,9 +1,51 @@
 #property strict
 
+#include "CMql4Trade.mqh"
+
 //+------------------------------------------------------------------+
 //| Module: CChartDashboard.mqh                                      |
 //| Purpose: High-DPI Responsive Native MQL4 Chart Dashboard         |
 //+------------------------------------------------------------------+
+
+typedef void (*DashboardActionCallback)(void);
+typedef void (*DashboardButtonCallback)(const string buttonName);
+typedef void (*DashboardEditCallback)(const string fieldName, const double value);
+
+enum ENUM_DASHBOARD_TRADE_ACTION
+{
+    DASHBOARD_ACTION_NONE = 0,
+    DASHBOARD_ACTION_CLOSE_ALL,
+    DASHBOARD_ACTION_EMERGENCY_CLOSE,
+    DASHBOARD_ACTION_PAUSE_TRADING
+};
+
+struct DashboardButtonBinding
+{
+    string                       buttonName;
+    DashboardActionCallback      actionCallback;
+    DashboardButtonCallback      buttonCallback;
+    ENUM_DASHBOARD_TRADE_ACTION  tradeAction;
+};
+
+struct DashboardEditField
+{
+    string                name;
+    string                lastValidText;
+    double                currentValue;
+    double                minValue;
+    double                maxValue;
+    int                   digits;
+    bool                  isNumeric;
+    bool                  hasBounds;
+    DashboardEditCallback editCallback;
+};
+
+struct DashboardConfigEntry
+{
+    string key;
+    string stringVal;
+    double doubleVal;
+};
 
 class CChartDashboard
 {
@@ -11,7 +53,12 @@ protected:
     long     m_chartId;
     int      m_subwindow;
     string   m_prefix;
+    string   m_basePrefix;
     double   m_dpiScale;
+    bool     m_fixedDpi;
+    bool     m_fixedBounds;
+    int      m_chartWidth;
+    int      m_chartHeight;
 
     int      m_x;
     int      m_y;
@@ -24,17 +71,216 @@ protected:
     string   m_font;
     int      m_fontSize;
 
+    CMql4Trade* m_trade;
+    bool        m_tradingPaused;
+
+    DashboardButtonBinding m_buttonBindings[];
+    DashboardEditField     m_editFields[];
+    DashboardConfigEntry   m_configs[];
+
     string MakeName(const string suffix) const
     {
         return (m_prefix + suffix);
+    }
+
+    int FindButtonBinding(const string name) const
+    {
+        const int size = ArraySize(m_buttonBindings);
+        for(int i = 0; i < size; i++)
+        {
+            if(m_buttonBindings[i].buttonName == name)
+                return i;
+        }
+        return -1;
+    }
+
+    int FindEditField(const string name) const
+    {
+        const int size = ArraySize(m_editFields);
+        for(int i = 0; i < size; i++)
+        {
+            if(m_editFields[i].name == name)
+                return i;
+        }
+        return -1;
+    }
+
+    int FindConfig(const string key) const
+    {
+        const int size = ArraySize(m_configs);
+        for(int i = 0; i < size; i++)
+        {
+            if(m_configs[i].key == key)
+                return i;
+        }
+        return -1;
+    }
+
+    bool IsValidNumericString(const string str, double &outVal) const
+    {
+        string trimmed = str;
+        StringTrimLeft(trimmed);
+        StringTrimRight(trimmed);
+        const int len = StringLen(trimmed);
+        if(len == 0)
+            return false;
+
+        int dotCount = 0;
+        int digitCount = 0;
+        int startIndex = 0;
+
+        const ushort firstChar = StringGetCharacter(trimmed, 0);
+        if(firstChar == '+' || firstChar == '-')
+        {
+            startIndex = 1;
+            if(len == 1)
+                return false;
+        }
+
+        for(int i = startIndex; i < len; i++)
+        {
+            const ushort ch = StringGetCharacter(trimmed, i);
+            if(ch >= '0' && ch <= '9')
+            {
+                digitCount++;
+            }
+            else if(ch == '.' || ch == ',')
+            {
+                dotCount++;
+                if(dotCount > 1)
+                    return false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if(digitCount == 0)
+            return false;
+
+        string normalized = trimmed;
+        StringReplace(normalized, ",", ".");
+        outVal = StringToDouble(normalized);
+        return true;
+    }
+
+    virtual void DispatchButtonClick(const string elementName)
+    {
+        const int idx = FindButtonBinding(elementName);
+        if(idx >= 0)
+        {
+            if(m_buttonBindings[idx].actionCallback != NULL)
+                m_buttonBindings[idx].actionCallback();
+
+            if(m_buttonBindings[idx].buttonCallback != NULL)
+                m_buttonBindings[idx].buttonCallback(elementName);
+
+            ExecuteTradeAction(m_buttonBindings[idx].tradeAction);
+            return;
+        }
+
+        if(elementName == "btn_close_all" || elementName == "btn_close")
+            ExecuteTradeAction(DASHBOARD_ACTION_CLOSE_ALL);
+        else if(elementName == "btn_emergency" || elementName == "btn_emergency_close")
+            ExecuteTradeAction(DASHBOARD_ACTION_EMERGENCY_CLOSE);
+        else if(elementName == "btn_pause" || elementName == "btn_trade_pause")
+            ExecuteTradeAction(DASHBOARD_ACTION_PAUSE_TRADING);
+    }
+
+    virtual void ExecuteTradeAction(const ENUM_DASHBOARD_TRADE_ACTION action)
+    {
+        switch(action)
+        {
+            case DASHBOARD_ACTION_CLOSE_ALL:
+                if(CheckPointer(m_trade) != POINTER_INVALID && m_trade != NULL)
+                    m_trade.CloseAll();
+                break;
+
+            case DASHBOARD_ACTION_EMERGENCY_CLOSE:
+                if(CheckPointer(m_trade) != POINTER_INVALID && m_trade != NULL)
+                    m_trade.CloseAll();
+                Alert("[DASHBOARD ALERT] Emergency trade close dispatched.");
+                break;
+
+            case DASHBOARD_ACTION_PAUSE_TRADING:
+                m_tradingPaused = !m_tradingPaused;
+                Alert(StringFormat("[DASHBOARD ALERT] Algorithmic trading execution %s.",
+                                   (m_tradingPaused ? "PAUSED" : "ACTIVE")));
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    virtual void HandleEditCommit(const string elementName, const string objName)
+    {
+        const int idx = FindEditField(elementName);
+        string currentText = ObjectGetString(m_chartId, objName, OBJPROP_TEXT);
+        string sanitized = currentText;
+        StringTrimLeft(sanitized);
+        StringTrimRight(sanitized);
+        StringReplace(sanitized, ",", ".");
+
+        double val = 0.0;
+        bool valid = IsValidNumericString(sanitized, val);
+
+        if(valid && idx >= 0)
+        {
+            if(m_editFields[idx].hasBounds)
+            {
+                if(val < m_editFields[idx].minValue || val > m_editFields[idx].maxValue)
+                    valid = false;
+            }
+            else if(val < 0.0)
+            {
+                valid = false;
+            }
+        }
+        else if(valid && val < 0.0)
+        {
+            valid = false;
+        }
+
+        if(!valid)
+        {
+            const string rollbackVal = (idx >= 0) ? m_editFields[idx].lastValidText : "0.0";
+            ObjectSetString(m_chartId, objName, OBJPROP_TEXT, rollbackVal);
+            Redraw();
+            Alert(StringFormat("[DASHBOARD ALERT] Invalid input '%s' for field '%s'. Reverted to last valid value '%s'.",
+                               currentText, elementName, rollbackVal));
+            return;
+        }
+
+        const int digits = (idx >= 0 && m_editFields[idx].digits >= 0) ? m_editFields[idx].digits : 2;
+        const string formatted = DoubleToString(val, digits);
+        ObjectSetString(m_chartId, objName, OBJPROP_TEXT, formatted);
+        Redraw();
+
+        if(idx >= 0)
+        {
+            m_editFields[idx].lastValidText = formatted;
+            m_editFields[idx].currentValue = val;
+            if(m_editFields[idx].editCallback != NULL)
+                m_editFields[idx].editCallback(elementName, val);
+        }
+
+        SetConfigValue(elementName, val);
+        SetConfigString(elementName, formatted);
     }
 
 public:
     CChartDashboard(void)
         : m_chartId(0),
           m_subwindow(0),
-          m_prefix("MqlDash_"),
+          m_prefix(""),
+          m_basePrefix("MqlDash_"),
           m_dpiScale(1.0),
+          m_fixedDpi(false),
+          m_fixedBounds(false),
+          m_chartWidth(0),
+          m_chartHeight(0),
           m_x(10),
           m_y(20),
           m_width(240),
@@ -43,9 +289,14 @@ public:
           m_borderColor(clrDodgerBlue),
           m_textColor(clrWhite),
           m_font("Segoe UI"),
-          m_fontSize(9)
+          m_fontSize(9),
+          m_trade(NULL),
+          m_tradingPaused(false)
     {
-        Scale();
+        ArrayResize(m_buttonBindings, 0);
+        ArrayResize(m_editFields, 0);
+        ArrayResize(m_configs, 0);
+        Init(0, 0, "MqlDash_");
     }
 
     virtual ~CChartDashboard(void)
@@ -57,7 +308,9 @@ public:
     {
         m_chartId = chartId;
         m_subwindow = subwindow;
-        m_prefix = (StringLen(prefix) > 0) ? prefix : "MqlDash_";
+        m_basePrefix = (StringLen(prefix) > 0) ? prefix : "MqlDash_";
+        const long effectiveChartId = (m_chartId != 0) ? m_chartId : ChartID();
+        m_prefix = m_basePrefix + IntegerToString(effectiveChartId) + "_" + IntegerToString(m_subwindow) + "_";
         Scale();
         return true;
     }
@@ -69,11 +322,122 @@ public:
 
         ObjectsDeleteAll(m_chartId, m_prefix);
         ChartRedraw(m_chartId);
-        if(m_chartId != 0)
+
+        ArrayFree(m_buttonBindings);
+        ArrayFree(m_editFields);
+        ArrayFree(m_configs);
+    }
+
+    virtual void SetTradeManager(CMql4Trade *trade)
+    {
+        m_trade = trade;
+    }
+
+    virtual CMql4Trade* GetTradeManager(void) const
+    {
+        return m_trade;
+    }
+
+    virtual bool IsTradingPaused(void) const
+    {
+        return m_tradingPaused;
+    }
+
+    virtual void SetTradingPaused(const bool paused)
+    {
+        m_tradingPaused = paused;
+    }
+
+    virtual void SetDpi(const int dpi)
+    {
+        if(dpi > 0)
         {
-            ObjectsDeleteAll(0, m_prefix);
-            ChartRedraw(0);
+            m_dpiScale = (double)dpi / 96.0;
+            m_fixedDpi = true;
         }
+    }
+
+    virtual void SetChartBounds(const int width, const int height)
+    {
+        m_chartWidth = (width > 0) ? width : 0;
+        m_chartHeight = (height > 0) ? height : 0;
+        m_fixedBounds = (width > 0 || height > 0);
+    }
+
+    virtual int GetChartWidth(void) const
+    {
+        if(m_fixedBounds && m_chartWidth > 0)
+            return m_chartWidth;
+        const long w = ChartGetInteger(m_chartId, CHART_WIDTH_IN_PIXELS, 0);
+        return (w > 0) ? (int)w : m_chartWidth;
+    }
+
+    virtual int GetChartHeight(void) const
+    {
+        if(m_fixedBounds && m_chartHeight > 0)
+            return m_chartHeight;
+        const long h = ChartGetInteger(m_chartId, CHART_HEIGHT_IN_PIXELS, m_subwindow);
+        return (h > 0) ? (int)h : m_chartHeight;
+    }
+
+    virtual int ClampX(const int x) const
+    {
+        int scaled = Scale(x);
+        if(scaled < 0)
+            scaled = 0;
+
+        const int chartW = GetChartWidth();
+        if(chartW > 0 && scaled >= chartW)
+            scaled = (chartW > 1) ? (chartW - 1) : 0;
+
+        return scaled;
+    }
+
+    virtual int ClampY(const int y) const
+    {
+        int scaled = Scale(y);
+        if(scaled < 0)
+            scaled = 0;
+
+        const int chartH = GetChartHeight();
+        if(chartH > 0 && scaled >= chartH)
+            scaled = (chartH > 1) ? (chartH - 1) : 0;
+
+        return scaled;
+    }
+
+    virtual int ClampWidth(const int x, const int width) const
+    {
+        const int clampedX = ClampX(x);
+        int scaledW = Scale(width);
+        if(scaledW < 1)
+            scaledW = 1;
+
+        const int chartW = GetChartWidth();
+        if(chartW > 0 && (clampedX + scaledW) > chartW)
+        {
+            scaledW = chartW - clampedX;
+            if(scaledW < 1)
+                scaledW = 1;
+        }
+        return scaledW;
+    }
+
+    virtual int ClampHeight(const int y, const int height) const
+    {
+        const int clampedY = ClampY(y);
+        int scaledH = Scale(height);
+        if(scaledH < 1)
+            scaledH = 1;
+
+        const int chartH = GetChartHeight();
+        if(chartH > 0 && (clampedY + scaledH) > chartH)
+        {
+            scaledH = chartH - clampedY;
+            if(scaledH < 1)
+                scaledH = 1;
+        }
+        return scaledH;
     }
 
     virtual int Scale(const int baseValue) const
@@ -81,9 +445,8 @@ public:
         if(baseValue == 0)
             return 0;
 
-        const long dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
-        const double effectiveDpi = (dpi <= 0) ? 96.0 : (double)dpi;
-        int scaled = (int)MathRound((baseValue * effectiveDpi) / 96.0);
+        const double scaleFactor = (m_fixedDpi) ? m_dpiScale : (m_dpiScale > 0.0 ? m_dpiScale : 1.0);
+        int scaled = (int)MathRound(baseValue * scaleFactor);
         if(baseValue > 0 && scaled < 1)
             scaled = 1;
         else if(baseValue < 0 && scaled > -1)
@@ -91,10 +454,31 @@ public:
         return scaled;
     }
 
+    virtual int Scale(const int baseValue, const int maxBound) const
+    {
+        int scaled = Scale(baseValue);
+        if(scaled < 0)
+            scaled = 0;
+        if(maxBound > 0 && scaled > maxBound)
+            scaled = maxBound;
+        return scaled;
+    }
+
     virtual void Scale(void)
     {
-        const long dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
-        m_dpiScale = (dpi <= 0) ? 1.0 : ((double)dpi / 96.0);
+        if(!m_fixedDpi)
+        {
+            const long dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
+            m_dpiScale = (dpi <= 0) ? 1.0 : ((double)dpi / 96.0);
+        }
+
+        if(!m_fixedBounds)
+        {
+            const long cw = ChartGetInteger(m_chartId, CHART_WIDTH_IN_PIXELS, 0);
+            const long ch = ChartGetInteger(m_chartId, CHART_HEIGHT_IN_PIXELS, m_subwindow);
+            m_chartWidth = (cw > 0) ? (int)cw : 0;
+            m_chartHeight = (ch > 0) ? (int)ch : 0;
+        }
     }
 
     virtual double GetDpiScale(void) const
@@ -151,11 +535,16 @@ public:
         if(!ObjectCreate(m_chartId, objName, OBJ_RECTANGLE_LABEL, m_subwindow, 0, 0))
             return false;
 
+        const int clampedX = ClampX(x);
+        const int clampedY = ClampY(y);
+        const int clampedW = ClampWidth(x, w);
+        const int clampedH = ClampHeight(y, h);
+
         ObjectSetInteger(m_chartId, objName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, Scale(x));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, Scale(y));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, Scale(w));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, Scale(h));
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, clampedX);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, clampedY);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, clampedW);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, clampedH);
         ObjectSetInteger(m_chartId, objName, OBJPROP_BGCOLOR, bgColor);
         ObjectSetInteger(m_chartId, objName, OBJPROP_BORDER_COLOR, borderColor);
         ObjectSetInteger(m_chartId, objName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -178,9 +567,12 @@ public:
         if(!ObjectCreate(m_chartId, objName, OBJ_LABEL, m_subwindow, 0, 0))
             return false;
 
+        const int clampedX = ClampX(x);
+        const int clampedY = ClampY(y);
+
         ObjectSetInteger(m_chartId, objName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, Scale(x));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, Scale(y));
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, clampedX);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, clampedY);
         ObjectSetString(m_chartId, objName, OBJPROP_TEXT, text);
         ObjectSetInteger(m_chartId, objName, OBJPROP_COLOR, clr);
         ObjectSetString(m_chartId, objName, OBJPROP_FONT, font);
@@ -204,11 +596,16 @@ public:
         if(!ObjectCreate(m_chartId, objName, OBJ_BUTTON, m_subwindow, 0, 0))
             return false;
 
+        const int clampedX = ClampX(x);
+        const int clampedY = ClampY(y);
+        const int clampedW = ClampWidth(x, w);
+        const int clampedH = ClampHeight(y, h);
+
         ObjectSetInteger(m_chartId, objName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, Scale(x));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, Scale(y));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, Scale(w));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, Scale(h));
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, clampedX);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, clampedY);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, clampedW);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, clampedH);
         ObjectSetString(m_chartId, objName, OBJPROP_TEXT, text);
         ObjectSetInteger(m_chartId, objName, OBJPROP_BGCOLOR, bgColor);
         ObjectSetInteger(m_chartId, objName, OBJPROP_COLOR, textColor);
@@ -232,11 +629,16 @@ public:
         if(!ObjectCreate(m_chartId, objName, OBJ_EDIT, m_subwindow, 0, 0))
             return false;
 
+        const int clampedX = ClampX(x);
+        const int clampedY = ClampY(y);
+        const int clampedW = ClampWidth(x, w);
+        const int clampedH = ClampHeight(y, h);
+
         ObjectSetInteger(m_chartId, objName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, Scale(x));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, Scale(y));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, Scale(w));
-        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, Scale(h));
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XDISTANCE, clampedX);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YDISTANCE, clampedY);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_XSIZE, clampedW);
+        ObjectSetInteger(m_chartId, objName, OBJPROP_YSIZE, clampedH);
         ObjectSetString(m_chartId, objName, OBJPROP_TEXT, text);
         ObjectSetInteger(m_chartId, objName, OBJPROP_BGCOLOR, bgColor);
         ObjectSetInteger(m_chartId, objName, OBJPROP_COLOR, textColor);
@@ -246,6 +648,28 @@ public:
         ObjectSetInteger(m_chartId, objName, OBJPROP_SELECTABLE, false);
         ObjectSetInteger(m_chartId, objName, OBJPROP_SELECTED, false);
         ObjectSetInteger(m_chartId, objName, OBJPROP_HIDDEN, true);
+
+        const int idx = FindEditField(name);
+        if(idx < 0)
+        {
+            const int size = ArraySize(m_editFields);
+            ArrayResize(m_editFields, size + 1);
+            m_editFields[size].name = name;
+            m_editFields[size].lastValidText = text;
+            double numVal = 0.0;
+            m_editFields[size].isNumeric = IsValidNumericString(text, numVal);
+            m_editFields[size].currentValue = numVal;
+            m_editFields[size].minValue = 0.0;
+            m_editFields[size].maxValue = 1000000.0;
+            m_editFields[size].digits = 2;
+            m_editFields[size].hasBounds = false;
+            m_editFields[size].editCallback = NULL;
+
+            if(m_editFields[size].isNumeric)
+                SetConfigValue(name, numVal);
+            SetConfigString(name, text);
+        }
+
         return true;
     }
 
@@ -272,7 +696,296 @@ public:
         return true;
     }
 
-    virtual void OnEvent(const int id, const long &lparam, const double &dparam, const string &sparam) {}
+    virtual bool RegisterAction(const string buttonName, DashboardActionCallback callback)
+    {
+        if(StringLen(buttonName) == 0 || callback == NULL)
+            return false;
+
+        const int idx = FindButtonBinding(buttonName);
+        if(idx >= 0)
+        {
+            m_buttonBindings[idx].actionCallback = callback;
+            return true;
+        }
+
+        const int size = ArraySize(m_buttonBindings);
+        ArrayResize(m_buttonBindings, size + 1);
+        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].actionCallback = callback;
+        m_buttonBindings[size].buttonCallback = NULL;
+        m_buttonBindings[size].tradeAction = DASHBOARD_ACTION_NONE;
+        return true;
+    }
+
+    virtual bool RegisterAction(const string buttonName, DashboardButtonCallback callback)
+    {
+        if(StringLen(buttonName) == 0 || callback == NULL)
+            return false;
+
+        const int idx = FindButtonBinding(buttonName);
+        if(idx >= 0)
+        {
+            m_buttonBindings[idx].buttonCallback = callback;
+            return true;
+        }
+
+        const int size = ArraySize(m_buttonBindings);
+        ArrayResize(m_buttonBindings, size + 1);
+        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].actionCallback = NULL;
+        m_buttonBindings[size].buttonCallback = callback;
+        m_buttonBindings[size].tradeAction = DASHBOARD_ACTION_NONE;
+        return true;
+    }
+
+    virtual bool RegisterCallback(const string buttonName, DashboardActionCallback callback)
+    {
+        return RegisterAction(buttonName, callback);
+    }
+
+    virtual bool RegisterCallback(const string buttonName, DashboardButtonCallback callback)
+    {
+        return RegisterAction(buttonName, callback);
+    }
+
+    virtual bool RegisterTradeAction(const string buttonName, const ENUM_DASHBOARD_TRADE_ACTION action)
+    {
+        if(StringLen(buttonName) == 0)
+            return false;
+
+        const int idx = FindButtonBinding(buttonName);
+        if(idx >= 0)
+        {
+            m_buttonBindings[idx].tradeAction = action;
+            return true;
+        }
+
+        const int size = ArraySize(m_buttonBindings);
+        ArrayResize(m_buttonBindings, size + 1);
+        m_buttonBindings[size].buttonName = buttonName;
+        m_buttonBindings[size].actionCallback = NULL;
+        m_buttonBindings[size].buttonCallback = NULL;
+        m_buttonBindings[size].tradeAction = action;
+        return true;
+    }
+
+    virtual bool RegisterEditField(const string name, const double defaultValue, const double minValue, const double maxValue, const int digits = 2)
+    {
+        if(StringLen(name) == 0 || minValue > maxValue)
+            return false;
+
+        const string formatted = DoubleToString(defaultValue, digits);
+        const int idx = FindEditField(name);
+        if(idx >= 0)
+        {
+            m_editFields[idx].lastValidText = formatted;
+            m_editFields[idx].currentValue = defaultValue;
+            m_editFields[idx].minValue = minValue;
+            m_editFields[idx].maxValue = maxValue;
+            m_editFields[idx].digits = digits;
+            m_editFields[idx].isNumeric = true;
+            m_editFields[idx].hasBounds = true;
+        }
+        else
+        {
+            const int size = ArraySize(m_editFields);
+            ArrayResize(m_editFields, size + 1);
+            m_editFields[size].name = name;
+            m_editFields[size].lastValidText = formatted;
+            m_editFields[size].currentValue = defaultValue;
+            m_editFields[size].minValue = minValue;
+            m_editFields[size].maxValue = maxValue;
+            m_editFields[size].digits = digits;
+            m_editFields[size].isNumeric = true;
+            m_editFields[size].hasBounds = true;
+            m_editFields[size].editCallback = NULL;
+        }
+
+        SetConfigValue(name, defaultValue);
+        SetConfigString(name, formatted);
+        return true;
+    }
+
+    virtual bool RegisterEditCallback(const string fieldName, DashboardEditCallback callback)
+    {
+        const int idx = FindEditField(fieldName);
+        if(idx >= 0)
+        {
+            m_editFields[idx].editCallback = callback;
+            return true;
+        }
+        return false;
+    }
+
+    virtual bool ValidateInput(const string name, const string inputText)
+    {
+        const int idx = FindEditField(name);
+        double val = 0.0;
+        if(!IsValidNumericString(inputText, val))
+            return false;
+
+        if(idx >= 0)
+        {
+            if(!m_editFields[idx].isNumeric)
+                return true;
+
+            if(m_editFields[idx].hasBounds)
+            {
+                if(val < m_editFields[idx].minValue || val > m_editFields[idx].maxValue)
+                    return false;
+            }
+            else if(val < 0.0)
+            {
+                return false;
+            }
+        }
+        else if(val < 0.0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    virtual double GetEditValue(const string name) const
+    {
+        const int idx = FindEditField(name);
+        if(idx >= 0)
+            return m_editFields[idx].currentValue;
+        return 0.0;
+    }
+
+    virtual string GetEditText(const string name) const
+    {
+        const int idx = FindEditField(name);
+        if(idx >= 0)
+            return m_editFields[idx].lastValidText;
+        return "";
+    }
+
+    virtual bool SetEditValue(const string name, const double value, const int digits = -1)
+    {
+        const int idx = FindEditField(name);
+        if(idx < 0)
+            return false;
+
+        const int precision = (digits >= 0) ? digits : m_editFields[idx].digits;
+        const string formatted = DoubleToString(value, precision);
+        m_editFields[idx].lastValidText = formatted;
+        m_editFields[idx].currentValue = value;
+
+        SetText(name, formatted);
+        SetConfigValue(name, value);
+        SetConfigString(name, formatted);
+        return true;
+    }
+
+    virtual bool SetEditText(const string name, const string text)
+    {
+        const int idx = FindEditField(name);
+        if(idx >= 0)
+        {
+            m_editFields[idx].lastValidText = text;
+            double numVal = 0.0;
+            if(IsValidNumericString(text, numVal))
+            {
+                m_editFields[idx].currentValue = numVal;
+                SetConfigValue(name, numVal);
+            }
+            SetConfigString(name, text);
+        }
+        return SetText(name, text);
+    }
+
+    virtual double GetConfigValue(const string name, const double defaultValue = 0.0) const
+    {
+        const int idx = FindConfig(name);
+        if(idx >= 0)
+            return m_configs[idx].doubleVal;
+        return defaultValue;
+    }
+
+    virtual string GetConfigString(const string name, const string defaultValue = "") const
+    {
+        const int idx = FindConfig(name);
+        if(idx >= 0)
+            return m_configs[idx].stringVal;
+        return defaultValue;
+    }
+
+    virtual bool SetConfigValue(const string name, const double value)
+    {
+        const int idx = FindConfig(name);
+        if(idx >= 0)
+        {
+            m_configs[idx].doubleVal = value;
+            m_configs[idx].stringVal = DoubleToString(value, 4);
+            return true;
+        }
+
+        const int size = ArraySize(m_configs);
+        ArrayResize(m_configs, size + 1);
+        m_configs[size].key = name;
+        m_configs[size].doubleVal = value;
+        m_configs[size].stringVal = DoubleToString(value, 4);
+        return true;
+    }
+
+    virtual bool SetConfigString(const string name, const string value)
+    {
+        const int idx = FindConfig(name);
+        if(idx >= 0)
+        {
+            m_configs[idx].stringVal = value;
+            m_configs[idx].doubleVal = StringToDouble(value);
+            return true;
+        }
+
+        const int size = ArraySize(m_configs);
+        ArrayResize(m_configs, size + 1);
+        m_configs[size].key = name;
+        m_configs[size].stringVal = value;
+        m_configs[size].doubleVal = StringToDouble(value);
+        return true;
+    }
+
+    virtual void OnEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+    {
+        if(id == CHARTEVENT_CHART_CHANGE)
+        {
+            Scale();
+            return;
+        }
+
+        string matchedPrefix = "";
+        if(StringFind(sparam, m_prefix) == 0)
+            matchedPrefix = m_prefix;
+        else if(StringLen(m_basePrefix) > 0 && StringFind(sparam, m_basePrefix) == 0)
+            matchedPrefix = m_basePrefix;
+        else
+            return;
+
+        const int prefixLen = StringLen(matchedPrefix);
+        const string elementName = StringSubstr(sparam, prefixLen);
+
+        if(id == CHARTEVENT_OBJECT_CLICK)
+        {
+            ResetButton(elementName);
+            DispatchButtonClick(elementName);
+        }
+        else if(id == CHARTEVENT_OBJECT_ENDEDIT)
+        {
+            HandleEditCommit(elementName, sparam);
+        }
+    }
+
+    virtual void OnEvent(const int id, const string sparam)
+    {
+        long lp = 0;
+        double dp = 0.0;
+        string sp = sparam;
+        OnEvent(id, lp, dp, sp);
+    }
 
     virtual void Redraw(void)
     {
