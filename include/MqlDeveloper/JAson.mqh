@@ -561,15 +561,24 @@ private:
         {
             SkipWhitespace(src, pos, len);
             if(pos >= len || StringGetCharacter(src, pos) != '"')
+            {
+                Clear();
                 return false;
+            }
 
             string key = "";
             if(!ExtractStringToken(src, pos, len, key))
+            {
+                Clear();
                 return false;
+            }
 
             SkipWhitespace(src, pos, len);
             if(pos >= len || StringGetCharacter(src, pos) != ':')
+            {
+                Clear();
                 return false;
+            }
             pos++;
 
             CJAVal* child = new CJAVal();
@@ -579,6 +588,7 @@ private:
             if(!child.ParseValue(src, pos, len))
             {
                 delete child;
+                Clear();
                 return false;
             }
 
@@ -588,7 +598,10 @@ private:
 
             SkipWhitespace(src, pos, len);
             if(pos >= len)
+            {
+                Clear();
                 return false;
+            }
 
             const ushort nextChar = StringGetCharacter(src, pos);
             if(nextChar == '}')
@@ -602,9 +615,11 @@ private:
                 continue;
             }
 
+            Clear();
             return false;
         }
 
+        Clear();
         return false;
     }
 
@@ -631,6 +646,7 @@ private:
             if(!child.ParseValue(src, pos, len))
             {
                 delete child;
+                Clear();
                 return false;
             }
 
@@ -640,7 +656,10 @@ private:
 
             SkipWhitespace(src, pos, len);
             if(pos >= len)
+            {
+                Clear();
                 return false;
+            }
 
             const ushort nextChar = StringGetCharacter(src, pos);
             if(nextChar == ']')
@@ -654,9 +673,11 @@ private:
                 continue;
             }
 
+            Clear();
             return false;
         }
 
+        Clear();
         return false;
     }
 
@@ -742,6 +763,12 @@ private:
     {
         if(pos + 4 <= len && StringSubstr(src, pos, 4) == "true")
         {
+            if(pos + 4 < len)
+            {
+                const ushort nextC = StringGetCharacter(src, pos + 4);
+                if((nextC >= 'a' && nextC <= 'z') || (nextC >= 'A' && nextC <= 'Z') || (nextC >= '0' && nextC <= '9') || nextC == '_')
+                    return false;
+            }
             m_type = jtBOOL;
             m_bool = true;
             m_int = 1;
@@ -751,6 +778,12 @@ private:
         }
         if(pos + 5 <= len && StringSubstr(src, pos, 5) == "false")
         {
+            if(pos + 5 < len)
+            {
+                const ushort nextC = StringGetCharacter(src, pos + 5);
+                if((nextC >= 'a' && nextC <= 'z') || (nextC >= 'A' && nextC <= 'Z') || (nextC >= '0' && nextC <= '9') || nextC == '_')
+                    return false;
+            }
             m_type = jtBOOL;
             m_bool = false;
             m_int = 0;
@@ -765,6 +798,12 @@ private:
     {
         if(pos + 4 <= len && StringSubstr(src, pos, 4) == "null")
         {
+            if(pos + 4 < len)
+            {
+                const ushort nextC = StringGetCharacter(src, pos + 4);
+                if((nextC >= 'a' && nextC <= 'z') || (nextC >= 'A' && nextC <= 'Z') || (nextC >= '0' && nextC <= '9') || nextC == '_')
+                    return false;
+            }
             m_type = jtNULL;
             pos += 4;
             return true;
@@ -781,6 +820,8 @@ private:
         if(pos >= len)
             return false;
 
+        const int digitStart = pos;
+        const ushort firstDigit = StringGetCharacter(src, pos);
         bool hasDigits = false;
         while(pos < len)
         {
@@ -795,6 +836,9 @@ private:
         }
 
         if(!hasDigits)
+            return false;
+
+        if(firstDigit == '0' && (pos - digitStart) > 1)
             return false;
 
         bool isFloating = false;
@@ -846,6 +890,13 @@ private:
                 if(!hasExpDigits)
                     return false;
             }
+        }
+
+        if(pos < len)
+        {
+            const ushort nextChar = StringGetCharacter(src, pos);
+            if((nextChar >= 'a' && nextChar <= 'z') || (nextChar >= 'A' && nextChar <= 'Z') || nextChar == '_' || nextChar == '.')
+                return false;
         }
 
         const string numStr = StringSubstr(src, start, pos - start);
