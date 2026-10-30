@@ -11,28 +11,316 @@ protected:
     int      m_slippage;
     int      m_retryCount;
     int      m_mutexTimeoutMs;
+    bool     m_forceEcn;
+    int      m_lastError;
 
 public:
-    CMql4Trade(void) : m_magic(0), m_slippage(3), m_retryCount(3), m_mutexTimeoutMs(2000) {}
+    CMql4Trade(void)
+        : m_magic(0),
+          m_slippage(3),
+          m_retryCount(3),
+          m_mutexTimeoutMs(2000),
+          m_forceEcn(false),
+          m_lastError(0)
+    {
+    }
+
     virtual ~CMql4Trade(void) {}
 
-    void     SetMagicNumber(const ulong magic) { m_magic = magic; }
-    void     SetSlippage(const int slippage)   { m_slippage = slippage; }
-    void     SetRetryCount(const int retries)  { m_retryCount = retries; }
+    void     SetMagicNumber(const ulong magic)   { m_magic = magic; }
+    void     SetSlippage(const int slippage)     { m_slippage = slippage; }
+    void     SetRetryCount(const int retries)    { m_retryCount = (retries > 0) ? retries : 1; }
+    void     SetMutexTimeoutMs(const int ms)     { m_mutexTimeoutMs = ms; }
+    void     SetForceEcn(const bool force)       { m_forceEcn = force; }
 
-    virtual bool     AcquireTradeMutex(const int timeoutMs = 2000) { return true; }
-    virtual void     ReleaseTradeMutex(void) {}
+    ulong    GetMagicNumber(void) const          { return m_magic; }
+    int      GetSlippage(void) const             { return m_slippage; }
+    int      GetRetryCount(void) const           { return m_retryCount; }
+    int      GetLastError(void) const            { return m_lastError; }
+    bool     GetForceEcn(void) const             { return m_forceEcn; }
 
-    virtual int      Buy(const string symbol, const double lots, const double sl = 0.0, const double tp = 0.0, const string comment = "") { return 0; }
-    virtual int      Sell(const string symbol, const double lots, const double sl = 0.0, const double tp = 0.0, const string comment = "") { return 0; }
+    virtual bool IsMarketExecution(const string symbol) const
+    {
+        return (SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE) == SYMBOL_TRADE_EXECUTION_MARKET);
+    }
 
-    virtual bool     ModifyStops(const int ticket, const double sl, const double tp) { return false; }
-    virtual bool     Close(const int ticket, const double lots = 0.0) { return false; }
-    virtual bool     CloseAll(const string symbol = "", const int magic = -1) { return false; }
-    virtual bool     CloseAllBuy(const string symbol = "", const int magic = -1) { return false; }
-    virtual bool     CloseAllSell(const string symbol = "", const int magic = -1) { return false; }
+    virtual bool IsEcn(const string symbol) const
+    {
+        return (m_forceEcn || IsMarketExecution(symbol));
+    }
 
-    virtual double   NormalizeLots(const string symbol, const double rawLots) { return rawLots; }
-    virtual bool     CheckFreezeLevel(const string symbol, const double targetPrice) { return true; }
-    virtual bool     CheckStopLevel(const string symbol, const double targetPrice) { return true; }
+    virtual bool AcquireTradeMutex(const int timeoutMs = 2000)
+    {
+        return true;
+    }
+
+    virtual void ReleaseTradeMutex(void)
+    {
+    }
+
+    virtual bool CheckFreezeLevel(const string symbol, const double targetPrice)
+    {
+        const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+        const int freezePoints = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+        if (freezePoints <= 0 || point <= 0.0)
+            return true;
+
+        const double freezeDist = freezePoints * point;
+        const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+        const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+
+        if (MathAbs(targetPrice - bid) <= freezeDist || MathAbs(targetPrice - ask) <= freezeDist)
+            return false;
+
+        return true;
+    }
+
+    virtual bool CheckStopLevel(const string symbol, const double targetPrice)
+    {
+        const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+        const int stopPoints = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
+        if (stopPoints <= 0 || point <= 0.0)
+            return true;
+
+        const double stopDist = stopPoints * point;
+        const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+        const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+
+        if (MathAbs(targetPrice - bid) < stopDist && MathAbs(targetPrice - ask) < stopDist)
+            return false;
+
+        return true;
+    }
+
+    virtual bool VerifyStops(const string symbol, const int cmd, const double sl, const double tp)
+    {
+        const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+        if (point <= 0.0)
+            return true;
+
+        const int stopPoints   = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
+        const int freezePoints = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+
+        const double stopDist   = stopPoints * point;
+        const double freezeDist = freezePoints * point;
+
+        const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+        const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+
+        if (cmd == OP_BUY)
+        {
+            if (sl > 0.0)
+            {
+                if ((bid - sl) < stopDist)
+                    return false;
+                if (freezeDist > 0.0 && MathAbs(bid - sl) <= freezeDist)
+                    return false;
+            }
+            if (tp > 0.0)
+            {
+                if ((tp - ask) < stopDist)
+                    return false;
+                if (freezeDist > 0.0 && MathAbs(tp - ask) <= freezeDist)
+                    return false;
+            }
+        }
+        else if (cmd == OP_SELL)
+        {
+            if (sl > 0.0)
+            {
+                if ((sl - ask) < stopDist)
+                    return false;
+                if (freezeDist > 0.0 && MathAbs(sl - ask) <= freezeDist)
+                    return false;
+            }
+            if (tp > 0.0)
+            {
+                if ((bid - tp) < stopDist)
+                    return false;
+                if (freezeDist > 0.0 && MathAbs(bid - tp) <= freezeDist)
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    virtual int Buy(const string symbol, const double lots, const double sl = 0.0, const double tp = 0.0, const string comment = "")
+    {
+        RefreshRates();
+        const double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+        return ExecuteOrder(symbol, OP_BUY, lots, ask, sl, tp, comment);
+    }
+
+    virtual int Sell(const string symbol, const double lots, const double sl = 0.0, const double tp = 0.0, const string comment = "")
+    {
+        RefreshRates();
+        const double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+        return ExecuteOrder(symbol, OP_SELL, lots, bid, sl, tp, comment);
+    }
+
+    virtual int ExecuteOrder(const string symbol, const int cmd, const double lots, const double price, const double sl = 0.0, const double tp = 0.0, const string comment = "")
+    {
+        if (!AcquireTradeMutex(m_mutexTimeoutMs))
+        {
+            m_lastError = 146;
+            return -1;
+        }
+
+        const bool isEcnAccount = IsEcn(symbol);
+        int ticket = -1;
+        ResetLastError();
+
+        if (isEcnAccount)
+        {
+            // Initial ECN market order must open with zero stops to prevent broker rejection (error 130).
+            ticket = OrderSend(symbol, cmd, lots, price, m_slippage, 0.0, 0.0, comment, (int)m_magic, 0, clrNONE);
+        }
+        else
+        {
+            ticket = OrderSend(symbol, cmd, lots, price, m_slippage, sl, tp, comment, (int)m_magic, 0, clrNONE);
+        }
+
+        if (ticket < 0)
+        {
+            m_lastError = ::GetLastError();
+            PrintFormat("Order placement failed for %s (cmd: %d, lots: %.2f). Error: %d", symbol, cmd, lots, m_lastError);
+            ReleaseTradeMutex();
+            return -1;
+        }
+
+        // Secondary modification required for ECN when stops are specified.
+        if (isEcnAccount && (sl > 0.0 || tp > 0.0))
+        {
+            const bool modified = ModifyStopsWithRetry(ticket, symbol, cmd, lots, sl, tp);
+            if (!modified)
+            {
+                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Secondary OrderModify exhausted all retries.", (ulong)ticket, symbol);
+                EmergencyClose(ticket, lots, symbol, cmd);
+            }
+        }
+
+        ReleaseTradeMutex();
+        return ticket;
+    }
+
+    virtual bool ModifyStops(const int ticket, const double sl, const double tp)
+    {
+        if (!OrderSelect(ticket, SELECT_BY_TICKET))
+        {
+            m_lastError = ::GetLastError();
+            return false;
+        }
+
+        const string symbol = OrderSymbol();
+        const int cmd = OrderType();
+        const int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+
+        const double normalizedSL = NormalizeDouble(sl, digits);
+        const double normalizedTP = NormalizeDouble(tp, digits);
+
+        if (!VerifyStops(symbol, cmd, normalizedSL, normalizedTP))
+        {
+            PrintFormat("ModifyStops rejected: Proposed stops violate StopLevel or FreezeLevel for Ticket #%I64u on %s.", (ulong)ticket, symbol);
+            m_lastError = 130;
+            return false;
+        }
+
+        ResetLastError();
+        const bool result = OrderModify(ticket, OrderOpenPrice(), normalizedSL, normalizedTP, 0, clrNONE);
+        if (!result)
+        {
+            m_lastError = ::GetLastError();
+            PrintFormat("OrderModify failed for Ticket #%I64u. Error: %d", (ulong)ticket, m_lastError);
+            return false;
+        }
+
+        return true;
+    }
+
+    virtual bool ModifyStopsWithRetry(const int ticket, const string symbol, const int cmd, const double lots, const double sl, const double tp)
+    {
+        const int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+        const double normalizedSL = NormalizeDouble(sl, digits);
+        const double normalizedTP = NormalizeDouble(tp, digits);
+
+        for (int attempt = 1; attempt <= m_retryCount; attempt++)
+        {
+            RefreshRates();
+
+            if (!VerifyStops(symbol, cmd, normalizedSL, normalizedTP))
+            {
+                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. Stop/freeze distance violated on attempt %d/%d.",
+                            (ulong)ticket, symbol, attempt, m_retryCount);
+                Sleep(100);
+                continue;
+            }
+
+            if (!OrderSelect(ticket, SELECT_BY_TICKET))
+            {
+                m_lastError = ::GetLastError();
+                PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. OrderSelect failed: %d",
+                            (ulong)ticket, symbol, m_lastError);
+                Sleep(100);
+                continue;
+            }
+
+            ResetLastError();
+            const bool success = OrderModify(ticket, OrderOpenPrice(), normalizedSL, normalizedTP, 0, clrNONE);
+            if (success)
+                return true;
+
+            m_lastError = ::GetLastError();
+            PrintFormat("CRITICAL: Unprotected open position detected for Ticket #%I64u on %s. OrderModify attempt %d/%d failed with error: %d",
+                        (ulong)ticket, symbol, attempt, m_retryCount, m_lastError);
+            Sleep(100);
+        }
+
+        return false;
+    }
+
+    virtual bool EmergencyClose(const int ticket, const double lots, const string symbol, const int cmd)
+    {
+        RefreshRates();
+        const double closePrice = (cmd == OP_BUY) ? SymbolInfoDouble(symbol, SYMBOL_BID)
+                                                  : SymbolInfoDouble(symbol, SYMBOL_ASK);
+
+        ResetLastError();
+        const bool closed = OrderClose(ticket, lots, closePrice, m_slippage * 2, clrRed);
+        if (!closed)
+        {
+            m_lastError = ::GetLastError();
+            PrintFormat("CRITICAL FAIL-SAFE ALERT: Emergency closure failed for Ticket #%I64u on %s! Error: %d. Position is UNMANAGED!",
+                        (ulong)ticket, symbol, m_lastError);
+            Alert(StringFormat("CRITICAL FAIL-SAFE: Ticket #%I64u on %s unprotected and close failed! Error: %d",
+                               (ulong)ticket, symbol, m_lastError));
+            return false;
+        }
+
+        PrintFormat("Emergency closure executed successfully for Ticket #%I64u on %s.", (ulong)ticket, symbol);
+        return true;
+    }
+
+    virtual bool Close(const int ticket, const double lots = 0.0)
+    {
+        if (!OrderSelect(ticket, SELECT_BY_TICKET))
+            return false;
+
+        const string symbol = OrderSymbol();
+        const int cmd = OrderType();
+        const double closeLots = (lots > 0.0) ? lots : OrderLots();
+
+        RefreshRates();
+        const double closePrice = (cmd == OP_BUY) ? SymbolInfoDouble(symbol, SYMBOL_BID)
+                                                  : SymbolInfoDouble(symbol, SYMBOL_ASK);
+
+        ResetLastError();
+        return OrderClose(ticket, closeLots, closePrice, m_slippage, clrNONE);
+    }
+
+    virtual bool CloseAll(const string symbol = "", const int magic = -1)     { return false; }
+    virtual bool CloseAllBuy(const string symbol = "", const int magic = -1)  { return false; }
+    virtual bool CloseAllSell(const string symbol = "", const int magic = -1) { return false; }
+
+    virtual double NormalizeLots(const string symbol, const double rawLots)   { return rawLots; }
 };
