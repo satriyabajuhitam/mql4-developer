@@ -8,7 +8,7 @@ RED='\033[0;31m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-PLUGIN_NAME="mql-developer"
+PLUGIN_NAME="mql4-developer"
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="symlink"
 SCOPE="project"
@@ -19,7 +19,7 @@ TEST_COLLISION="false"
 
 print_header() {
     echo -e "${BLUE}${BOLD}=================================================================${NC}"
-    echo -e "${BLUE}${BOLD}   MQL Developer: MetaTrader 4/5 Plugin for Antigravity         ${NC}"
+    echo -e "${BLUE}${BOLD}   MQL4 Developer: MetaTrader 4 Plugin for Antigravity         ${NC}"
     echo -e "${BLUE}${BOLD}=================================================================${NC}"
 }
 
@@ -365,7 +365,7 @@ run_collision_tests() {
     }
 
     local t1_parent="${test_temp}/t1/plugins"
-    local t1_dest="${t1_parent}/mql-developer"
+    local t1_dest="${t1_parent}/${PLUGIN_NAME}"
     mkdir -p "$t1_dest"
     echo "keepme" > "${t1_dest}/user_config.json"
     set +e
@@ -385,7 +385,7 @@ run_collision_tests() {
     assert_status "Non-empty destination directory allowed with --force" 0 "$t2_res"
 
     local t3_parent="${test_temp}/t3/plugins"
-    local t3_dest="${t3_parent}/mql-developer"
+    local t3_dest="${t3_parent}/${PLUGIN_NAME}"
     mkdir -p "$t3_parent"
     touch "$t3_dest"
     set +e
@@ -395,7 +395,7 @@ run_collision_tests() {
     assert_status "Existing regular file destination collision aborts without --force" 1 "$t3_res"
 
     local t4_parent="${test_temp}/t4/plugins"
-    local t4_dest="${t4_parent}/mql-developer"
+    local t4_dest="${t4_parent}/${PLUGIN_NAME}"
     local t4_other="${test_temp}/t4/other"
     mkdir -p "$t4_parent" "$t4_other"
     ln -s "$t4_other" "$t4_dest"
@@ -406,7 +406,7 @@ run_collision_tests() {
     assert_status "Existing symlink pointing elsewhere aborts without --force" 1 "$t4_res"
 
     local t5_parent="${test_temp}/t5/plugins"
-    local t5_dest="${t5_parent}/mql-developer"
+    local t5_dest="${t5_parent}/${PLUGIN_NAME}"
     mkdir -p "$t5_parent"
     ln -s "$source_dir" "$t5_dest"
     set +e
@@ -431,7 +431,7 @@ run_collision_tests() {
     mkdir -p "$t8_root"
     touch "${t8_root}/file-blocker"
     set +e
-    validate_destination "$source_dir" "${t8_root}/file-blocker/plugins" "${t8_root}/file-blocker/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    validate_destination "$source_dir" "${t8_root}/file-blocker/plugins" "${t8_root}/file-blocker/plugins/${PLUGIN_NAME}" "copy" "false" >/dev/null 2>&1
     local t8_res=$?
     set -e
     assert_status "Parent path component existing as regular file aborts safely" 1 "$t8_res"
@@ -441,14 +441,14 @@ run_collision_tests() {
     mkdir -p "$t9_ro"
     chmod 555 "$t9_ro"
     set +e
-    validate_destination "$source_dir" "${t9_ro}/plugins" "${t9_ro}/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    validate_destination "$source_dir" "${t9_ro}/plugins" "${t9_ro}/plugins/${PLUGIN_NAME}" "copy" "false" >/dev/null 2>&1
     local t9_res=$?
     chmod 755 "$t9_ro"
     set -e
     assert_status "Restricted write permission on parent path aborts cleanly" 1 "$t9_res"
 
     local t10_parent="${test_temp}/t10/plugins"
-    local t10_dest="${t10_parent}/mql-developer"
+    local t10_dest="${t10_parent}/${PLUGIN_NAME}"
     mkdir -p "$t10_dest"
     chmod 555 "$t10_dest"
     set +e
@@ -460,7 +460,7 @@ run_collision_tests() {
 
     local t11_project="${test_temp}/t11"
     local t11_parent="${t11_project}/.agents/plugins"
-    local t11_dest="${t11_parent}/mql-developer"
+    local t11_dest="${t11_parent}/${PLUGIN_NAME}"
     mkdir -p "$t11_dest"
     echo "protected" > "${t11_dest}/secret.env"
     set +e
@@ -480,13 +480,13 @@ run_collision_tests() {
     mkdir -p "$t12_root"
     ln -s "${t12_root}/nonexistent" "${t12_root}/broken-link"
     set +e
-    validate_destination "$source_dir" "${t12_root}/broken-link/plugins" "${t12_root}/broken-link/plugins/mql-developer" "copy" "false" >/dev/null 2>&1
+    validate_destination "$source_dir" "${t12_root}/broken-link/plugins" "${t12_root}/broken-link/plugins/${PLUGIN_NAME}" "copy" "false" >/dev/null 2>&1
     local t12_res=$?
     set -e
     assert_status "Parent path component existing as broken symlink aborts safely" 1 "$t12_res"
 
     local t13_parent="${test_temp}/t13/plugins"
-    local t13_dest="${t13_parent}/mql-developer"
+    local t13_dest="${t13_parent}/${PLUGIN_NAME}"
     mkdir -p "$t13_parent"
     ln -s /etc/os-release "$t13_dest"
     set +e
@@ -506,7 +506,7 @@ run_collision_tests() {
     mkdir -p "$t15_parent"
     chmod 000 "$t15_parent"
     set +e
-    validate_destination "$source_dir" "$t15_parent" "${t15_parent}/mql-developer" "copy" "false" >/dev/null 2>&1
+    validate_destination "$source_dir" "$t15_parent" "${t15_parent}/${PLUGIN_NAME}" "copy" "false" >/dev/null 2>&1
     local t15_res=$?
     chmod 755 "$t15_parent"
     set -e

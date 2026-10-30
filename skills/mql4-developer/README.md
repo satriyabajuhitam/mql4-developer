@@ -1,4 +1,4 @@
-# mql-developer
+# mql4-developer
 
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) skill for professional MQL4/MQL5 development on MetaTrader 4 and MetaTrader 5 platforms.
 
@@ -18,7 +18,7 @@ Covers the full ecosystem: Expert Advisors, custom indicators, scripts, librarie
 ## Skill Structure
 
 ```
-mql-developer/
+mql4-developer/
 ├── SKILL.md                            # Entry point with navigation table
 └── references/
     ├── mql4-core.md                    # MQL4 syntax, types, OOP, error handling
@@ -36,11 +36,11 @@ Copy the skill to your Claude Code skills directory:
 
 ```bash
 # Option 1: Clone and copy
-git clone https://github.com/YOUR_USERNAME/mql-developer.git
-cp -r mql-developer ~/.claude/skills/
+git clone https://github.com/satriyabajuhitam/mql4-developer.git
+cp -r mql4-developer ~/.claude/skills/
 
 # Option 2: Direct copy (if already cloned)
-cp -r mql-developer ~/.claude/skills/
+cp -r mql4-developer ~/.claude/skills/
 ```
 
 The skill activates automatically when Claude detects MQL-related tasks.

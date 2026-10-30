@@ -72,14 +72,14 @@ class TestScaffolding(unittest.TestCase):
             manifest = json.load(f)
 
         validate_manifest(manifest, PLUGIN_ROOT)
-        self.assertEqual(manifest["name"], "mql-developer")
+        self.assertEqual(manifest["name"], "mql4-developer")
 
         required_structure = [
             PLUGIN_ROOT / "agents" / "mql-reviewer.md",
             PLUGIN_ROOT / "rules" / "mql4-rules.md",
             PLUGIN_ROOT / "rules" / "AGENTS.md",
             PLUGIN_ROOT / "scripts" / "verify-mql.sh",
-            PLUGIN_ROOT / "skills" / "mql-developer" / "SKILL.md",
+            PLUGIN_ROOT / "skills" / "mql4-developer" / "SKILL.md",
             PLUGIN_ROOT / "include" / "MqlDeveloper",
             PLUGIN_ROOT / "include" / "MqlDeveloper" / "CMql4Trade.mqh",
             PLUGIN_ROOT / "include" / "MqlDeveloper" / "JAson.mqh",
@@ -133,9 +133,9 @@ class TestScaffolding(unittest.TestCase):
 
     def test_scenario_ERR_PKG_01_manifest_validation_failures(self):
         base_manifest = {
-            "name": "mql-developer",
+            "name": "mql4-developer",
             "version": "0.1.0",
-            "skills": ["./skills/mql-developer"],
+            "skills": ["./skills/mql4-developer"],
             "agents": ["./agents/mql-reviewer.md"],
             "rules": ["./rules/mql4-rules.md"],
         }

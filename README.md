@@ -11,7 +11,7 @@ Production-grade development suite for MetaTrader 4 and MetaTrader 5 (MQL4/MQL5)
   - `CChartDashboard.mqh`: Native High-DPI auto-scaling chart dashboard with interactive event routing and zero-leak namespace cleanup.
 - **Dedicated Adversarial Reviewer Subagent (`agents/mql-reviewer.md`)**: Independent reviewer enforcing non-negotiable trading invariants, memory leak prevention, and intra-bar lookahead detection.
 - **Project-Wide Coding Rules (`rules/mql4-rules.md`)**: Strict compiler directives, type safety standards, and algorithmic execution guardrails.
-- **Modular Progressive Disclosure References (`skills/mql-developer/`)**: Lean Tier 3 references for rapid agent retrieval without context bloat.
+- **Modular Progressive Disclosure References (`skills/mql4-developer/`)**: Lean Tier 3 references for rapid agent retrieval without context bloat.
 
 ## Directory Structure
 
@@ -23,7 +23,7 @@ Production-grade development suite for MetaTrader 4 and MetaTrader 5 (MQL4/MQL5)
 ├── scripts/
 │   └── verify-mql.sh         # Headless MetaEditor compiler harness
 ├── skills/
-│   └── mql-developer/        # Core agent skill & Tier 3 references
+│   └── mql4-developer/       # Core agent skill & Tier 3 references
 ├── include/
 │   └── MqlDeveloper/         # Reusable MQL4 libraries
 │       ├── CMql4Trade.mqh
@@ -38,7 +38,7 @@ Production-grade development suite for MetaTrader 4 and MetaTrader 5 (MQL4/MQL5)
 
 ## Installation
 
-To install the plugin into an Antigravity project workspace, clone or copy this repository into your project's `.agents/plugins/mql-developer/` or `.agent/plugins/mql-developer/` directory.
+To install the plugin into an Antigravity project workspace, clone or copy this repository into your project's `.agents/plugins/mql4-developer/` or `.agent/plugins/mql4-developer/` directory.
 
 ## License
 

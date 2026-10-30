@@ -7,9 +7,9 @@ from pathlib import Path
 PLUGIN_ROOT = Path(os.environ.get("MQL_PLUGIN_ROOT", Path(__file__).resolve().parent.parent))
 
 CANDIDATE_DIRS = [
-    PLUGIN_ROOT / "skills" / "mql-developer",
-    Path.cwd() / "skills" / "mql-developer",
-    Path.cwd() / ".agents" / "skills" / "mql-developer",
+    PLUGIN_ROOT / "skills" / "mql4-developer",
+    Path.cwd() / "skills" / "mql4-developer",
+    Path.cwd() / ".agents" / "skills" / "mql4-developer",
 ]
 
 EXPECTED_FILES = {

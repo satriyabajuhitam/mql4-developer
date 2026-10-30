@@ -35,7 +35,7 @@ class TestInstallation(unittest.TestCase):
             f"install.sh failed with exit code {result.returncode}:\nstdout: {result.stdout}\nstderr: {result.stderr}",
         )
 
-        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql-developer"
+        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql4-developer"
         self.assertTrue(installed_plugin_dir.is_dir(), f"Expected directory at {installed_plugin_dir}")
 
         manifest_path = installed_plugin_dir / "plugin.json"
@@ -44,7 +44,7 @@ class TestInstallation(unittest.TestCase):
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
 
-        self.assertEqual(manifest["name"], "mql-developer")
+        self.assertEqual(manifest["name"], "mql4-developer")
         self.assertIn("version", manifest)
 
         for skill_rel in manifest.get("skills", []):
@@ -86,14 +86,14 @@ class TestInstallation(unittest.TestCase):
             f"install.sh failed with exit code {result.returncode}:\nstdout: {result.stdout}\nstderr: {result.stderr}",
         )
 
-        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql-developer"
+        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql4-developer"
         self.assertTrue(installed_plugin_dir.is_symlink(), f"Expected symlink at {installed_plugin_dir}")
         self.assertTrue(installed_plugin_dir.exists(), "Symlink destination does not exist")
 
         manifest_path = installed_plugin_dir / "plugin.json"
         self.assertTrue(manifest_path.is_file(), "plugin.json missing via symlink")
 
-        skill_doc = installed_plugin_dir / "skills" / "mql-developer" / "SKILL.md"
+        skill_doc = installed_plugin_dir / "skills" / "mql4-developer" / "SKILL.md"
         self.assertTrue(skill_doc.is_file(), "SKILL.md missing via symlink")
 
         include_header = installed_plugin_dir / "include" / "MqlDeveloper" / "CMql4Trade.mqh"
@@ -111,7 +111,7 @@ class TestInstallation(unittest.TestCase):
         result = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
 
-        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql-developer"
+        installed_plugin_dir = self.host_project / ".agents" / "plugins" / "mql4-developer"
         harness = installed_plugin_dir / "scripts" / "verify-mql.sh"
         self.assertTrue(harness.is_file())
         self.assertTrue(os.access(harness, os.X_OK), "verify-mql.sh must have executable bit")
@@ -131,7 +131,7 @@ class TestInstallation(unittest.TestCase):
         result = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
 
-        target_dir = singular_host / ".agent" / "plugins" / "mql-developer"
+        target_dir = singular_host / ".agent" / "plugins" / "mql4-developer"
         self.assertTrue(target_dir.is_dir(), f"Plugin should install to singular .agent/plugins: {target_dir}")
 
     def test_scenario_ERR_PKG_01_manifest_validation_rejects_missing_keys(self):
@@ -163,7 +163,7 @@ class TestInstallation(unittest.TestCase):
         self.assertIn("validation failed", output.lower())
         self.assertIn("name", output.lower())
 
-        installed_plugin_dir = target_host / ".agents" / "plugins" / "mql-developer"
+        installed_plugin_dir = target_host / ".agents" / "plugins" / "mql4-developer"
         self.assertFalse(
             installed_plugin_dir.exists(),
             "Destination directory must not be created on validation failure",
@@ -175,7 +175,7 @@ class TestInstallation(unittest.TestCase):
         fake_plugin.mkdir(parents=True, exist_ok=True)
 
         bad_manifest = {
-            "name": "mql-developer",
+            "name": "mql4-developer",
             "version": "0.1.0",
             "skills": ["./skills/nonexistent"],
             "agents": ["./agents/nonexistent.md"],
@@ -201,7 +201,7 @@ class TestInstallation(unittest.TestCase):
         output = result.stderr + result.stdout
         self.assertIn("validation failed", output.lower())
 
-        installed_plugin_dir = target_host / ".agents" / "plugins" / "mql-developer"
+        installed_plugin_dir = target_host / ".agents" / "plugins" / "mql4-developer"
         self.assertFalse(
             installed_plugin_dir.exists(),
             "Destination directory must not be created when files are missing",
@@ -237,7 +237,7 @@ class TestInstallation(unittest.TestCase):
         fake_plugin.mkdir(parents=True, exist_ok=True)
 
         bad_manifest = {
-            "name": "mql-developer",
+            "name": "mql4-developer",
             "version": "0.1.0",
             "skills": ["/tmp"],
         }
@@ -260,15 +260,15 @@ class TestInstallation(unittest.TestCase):
         """[ERR-PKG-01] Validates required include/MqlDeveloper directory exists before install."""
         fake_plugin = Path(self.temp_dir.name) / "missing-include-plugin"
         fake_plugin.mkdir(parents=True, exist_ok=True)
-        (fake_plugin / "skills" / "mql-developer").mkdir(parents=True, exist_ok=True)
-        (fake_plugin / "skills" / "mql-developer" / "SKILL.md").write_text("# Skill", encoding="utf-8")
+        (fake_plugin / "skills" / "mql4-developer").mkdir(parents=True, exist_ok=True)
+        (fake_plugin / "skills" / "mql4-developer" / "SKILL.md").write_text("# Skill", encoding="utf-8")
         (fake_plugin / "scripts").mkdir(parents=True, exist_ok=True)
         (fake_plugin / "scripts" / "verify-mql.sh").write_text("#!/bin/bash\n", encoding="utf-8")
 
         manifest = {
-            "name": "mql-developer",
+            "name": "mql4-developer",
             "version": "0.1.0",
-            "skills": ["./skills/mql-developer"],
+            "skills": ["./skills/mql4-developer"],
         }
         with open(fake_plugin / "plugin.json", "w", encoding="utf-8") as f:
             json.dump(manifest, f)
@@ -287,7 +287,7 @@ class TestInstallation(unittest.TestCase):
 
     def test_scenario_EDGE_PKG_02_destination_directory_collision_aborts_without_force(self):
         """[EDGE-PKG-02] Destination collision aborts safely without corrupting existing configurations."""
-        target_plugin = self.host_project / ".agents" / "plugins" / "mql-developer"
+        target_plugin = self.host_project / ".agents" / "plugins" / "mql4-developer"
         target_plugin.mkdir(parents=True, exist_ok=True)
         custom_config = target_plugin / "user_settings.json"
         custom_config.write_text('{"preset": "safe"}', encoding="utf-8")
@@ -307,7 +307,7 @@ class TestInstallation(unittest.TestCase):
 
     def test_scenario_EDGE_PKG_02_destination_directory_collision_overwrites_with_force(self):
         """[EDGE-PKG-02] Destination collision with --force safely replaces existing directory."""
-        target_plugin = self.host_project / ".agents" / "plugins" / "mql-developer"
+        target_plugin = self.host_project / ".agents" / "plugins" / "mql4-developer"
         target_plugin.mkdir(parents=True, exist_ok=True)
         stale_file = target_plugin / "old_stale.txt"
         stale_file.write_text("old", encoding="utf-8")
@@ -329,11 +329,11 @@ class TestInstallation(unittest.TestCase):
     def test_scenario_EDGE_PKG_02_destination_identical_to_source_aborts(self):
         """[EDGE-PKG-02] Aborts safely when destination resolves to source to prevent self-deletion."""
         fake_host = Path(self.temp_dir.name) / "self-dest-project"
-        plugin_src = fake_host / ".agents" / "plugins" / "mql-developer"
+        plugin_src = fake_host / ".agents" / "plugins" / "mql4-developer"
         plugin_src.mkdir(parents=True, exist_ok=True)
-        (plugin_src / "plugin.json").write_text('{"name": "mql-developer", "version": "1.0.0", "skills": ["./skills/mql-developer"]}', encoding="utf-8")
-        (plugin_src / "skills" / "mql-developer").mkdir(parents=True, exist_ok=True)
-        (plugin_src / "skills" / "mql-developer" / "SKILL.md").write_text("---\nname: mql-developer\n---\n", encoding="utf-8")
+        (plugin_src / "plugin.json").write_text('{"name": "mql4-developer", "version": "1.0.0", "skills": ["./skills/mql4-developer"]}', encoding="utf-8")
+        (plugin_src / "skills" / "mql4-developer").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "skills" / "mql4-developer" / "SKILL.md").write_text("---\nname: mql4-developer\n---\n", encoding="utf-8")
         (plugin_src / "include" / "MqlDeveloper").mkdir(parents=True, exist_ok=True)
         (plugin_src / "scripts").mkdir(parents=True, exist_ok=True)
         (plugin_src / "scripts" / "verify-mql.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -396,11 +396,11 @@ class TestInstallation(unittest.TestCase):
     def test_scenario_EDGE_PKG_02_source_inside_destination_aborts(self):
         """[EDGE-PKG-02] Destination containing the source directory aborts to prevent self-deletion."""
         fake_host = Path(self.temp_dir.name) / "nested-dest-project"
-        plugin_src = fake_host / ".agents" / "plugins" / "mql-developer" / "nested-src"
+        plugin_src = fake_host / ".agents" / "plugins" / "mql4-developer" / "nested-src"
         plugin_src.mkdir(parents=True, exist_ok=True)
-        (plugin_src / "plugin.json").write_text('{"name": "mql-developer", "version": "1.0.0", "skills": ["./skills/mql-developer"]}', encoding="utf-8")
-        (plugin_src / "skills" / "mql-developer").mkdir(parents=True, exist_ok=True)
-        (plugin_src / "skills" / "mql-developer" / "SKILL.md").write_text("---\nname: mql-developer\n---\n", encoding="utf-8")
+        (plugin_src / "plugin.json").write_text('{"name": "mql4-developer", "version": "1.0.0", "skills": ["./skills/mql4-developer"]}', encoding="utf-8")
+        (plugin_src / "skills" / "mql4-developer").mkdir(parents=True, exist_ok=True)
+        (plugin_src / "skills" / "mql4-developer" / "SKILL.md").write_text("---\nname: mql4-developer\n---\n", encoding="utf-8")
         (plugin_src / "include" / "MqlDeveloper").mkdir(parents=True, exist_ok=True)
         (plugin_src / "scripts").mkdir(parents=True, exist_ok=True)
         (plugin_src / "scripts" / "verify-mql.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -444,7 +444,7 @@ class TestInstallation(unittest.TestCase):
         """[EDGE-PKG-02] Symlink pointing to read-only file aborts without force and replaces with force."""
         dest_parent = self.host_project / ".agents" / "plugins"
         dest_parent.mkdir(parents=True, exist_ok=True)
-        dest_link = dest_parent / "mql-developer"
+        dest_link = dest_parent / "mql4-developer"
         os.symlink("/etc/os-release", str(dest_link))
 
         cmd_no_force = [
@@ -499,7 +499,7 @@ class TestInstallation(unittest.TestCase):
 
         plugin_dest_parent = self.host_project / ".agents" / "plugins"
         plugin_dest_parent.mkdir(parents=True, exist_ok=True)
-        plugin_dest = plugin_dest_parent / "mql-developer"
+        plugin_dest = plugin_dest_parent / "mql4-developer"
         os.symlink(str(foreign_target), str(plugin_dest))
 
         cmd = [

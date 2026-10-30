@@ -1,6 +1,6 @@
 # MQL Developer: Algorithmic Trading Rules & Safety Invariants
 
-Canonical entrypoint for `mql-developer` Antigravity Plugin rules.
+Canonical entrypoint for `mql4-developer` Antigravity Plugin rules.
 
 ## Trading Safety & System Invariants
 

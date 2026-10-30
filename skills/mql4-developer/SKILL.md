@@ -1,18 +1,18 @@
 ---
-name: mql-developer
+name: mql4-developer
 description: >
-  Comprehensive MQL4/MQL5 development for MetaTrader 4 and MetaTrader 5 platforms.
+  Comprehensive MQL4 development for MetaTrader 4 (Build 600+) platforms.
   Use when writing, reviewing, debugging, or architecting: Expert Advisors (EAs),
   custom indicators, scripts, libraries (.mqh), graphical panels, or any MQL code.
   Also use for: order/position management, risk management, backtesting strategies,
   communication with external APIs (WebRequest, REST, JSON), inter-program communication,
-  code protection/licensing, and MQL4-to-MQL5 migration. Covers the full MQL ecosystem
+  code protection/licensing, and MetaEditor compilation. Covers the full MQL4 ecosystem
   including trading automation, technical analysis, UI panels, and server integration.
 ---
 
-# MQL Developer
+# MQL4 Developer
 
-Guide for professional MQL4/MQL5 development on MetaTrader platforms.
+Guide for professional MQL4 development on MetaTrader 4 platforms.
 
 ## Quick Reference Navigation
 

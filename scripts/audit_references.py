@@ -284,7 +284,7 @@ def main() -> int:
     else:
         script_dir = Path(__file__).resolve().parent
         plugin_root = script_dir.parent
-        target = plugin_root / "skills" / "mql-developer" / "references"
+        target = plugin_root / "skills" / "mql4-developer" / "references"
 
     if not target.exists():
         sys.stderr.write(f"Error: Target path does not exist: {target}\n")

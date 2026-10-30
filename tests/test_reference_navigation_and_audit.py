@@ -9,9 +9,9 @@ from pathlib import Path
 PLUGIN_ROOT = Path(os.environ.get("MQL_PLUGIN_ROOT", Path(__file__).resolve().parent.parent))
 
 CANDIDATE_SKILL_DIRS = [
-    PLUGIN_ROOT / "skills" / "mql-developer",
-    Path.cwd() / "skills" / "mql-developer",
-    Path.cwd() / ".agents" / "skills" / "mql-developer",
+    PLUGIN_ROOT / "skills" / "mql4-developer",
+    Path.cwd() / "skills" / "mql4-developer",
+    Path.cwd() / ".agents" / "skills" / "mql4-developer",
 ]
 
 EXPECTED_FILES = {
@@ -287,7 +287,7 @@ class TestReferenceNavigationAndAudit(unittest.TestCase):
         script_path = PLUGIN_ROOT / "scripts" / "audit_references.py"
         self.assertTrue(script_path.is_file(), f"Audit script missing at {script_path}")
 
-        ref_dir = PLUGIN_ROOT / "skills" / "mql-developer" / "references"
+        ref_dir = PLUGIN_ROOT / "skills" / "mql4-developer" / "references"
         result = subprocess.run(
             [sys.executable, str(script_path), "--path", str(ref_dir)],
             capture_output=True,
@@ -403,7 +403,7 @@ class TestReferenceNavigationAndAudit(unittest.TestCase):
                 self.assertIn("non-existent-trading-term", v_invalid[0].message)
 
     def test_scenario_EDGE_REF_02_seam_target_references_anchor_resolves(self):
-        """[EDGE-REF-02] Architectural seam skills/mql-developer/references/mql4-core.md#references resolves cleanly."""
+        """[EDGE-REF-02] Architectural seam skills/mql4-developer/references/mql4-core.md#references resolves cleanly."""
         from scripts.audit_references import scan_markdown_links_and_anchors
 
         skill_dirs = get_skill_dirs()
@@ -426,7 +426,7 @@ class TestReferenceNavigationAndAudit(unittest.TestCase):
         script_path = PLUGIN_ROOT / "scripts" / "audit_references.py"
         self.assertTrue(script_path.is_file(), f"Audit script missing at {script_path}")
 
-        skill_dir = PLUGIN_ROOT / "skills" / "mql-developer"
+        skill_dir = PLUGIN_ROOT / "skills" / "mql4-developer"
         result = subprocess.run(
             [sys.executable, str(script_path), "--path", str(skill_dir), "--check-links"],
             capture_output=True,
