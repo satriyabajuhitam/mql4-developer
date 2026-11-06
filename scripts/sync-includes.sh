@@ -137,6 +137,36 @@ resolve_destination() {
     return 1
 }
 
+# Seam: verify_permissions
+# Validates write and traversal permissions before filesystem mutations
+verify_permissions() {
+    local target_parent="$1"
+    local target_dir="$2"
+    local raw_dest="${3:-$target_dir}"
+
+    local check_dir="$target_parent"
+    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
+        check_dir="$(dirname "$check_dir")"
+    done
+
+    if [[ -d "$check_dir" && (! -w "$check_dir" || ! -x "$check_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): directory path under ${check_dir} is not writable or searchable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_parent" && (! -w "$target_parent" || ! -x "$target_parent") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): parent directory ${target_parent} is not writable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_dir" && ! -L "$target_dir" && (! -w "$target_dir" || ! -x "$target_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): target directory is not writable${NC}" >&2
+        return 1
+    fi
+
+    return 0
+}
+
 validate_and_sync() {
     local source_inc_dir="$1"
     local raw_dest="$2"
@@ -207,17 +237,7 @@ validate_and_sync() {
         p="$(dirname "$p")"
     done
 
-    # Verify permission
-    local check_dir="$target_parent"
-    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
-        check_dir="$(dirname "$check_dir")"
-    done
-    if [[ -d "$check_dir" && ! -w "$check_dir" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory path under ${check_dir}${NC}" >&2
-        return 1
-    fi
-    if [[ -d "$target_parent" && ! -w "$target_parent" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory parent: ${target_parent}${NC}" >&2
+    if ! verify_permissions "$target_parent" "$target_dir" "$raw_dest"; then
         return 1
     fi
 

@@ -160,12 +160,43 @@ if not verify_script.is_file():
 PYEOF
 }
 
+# Seam: verify_permissions
+# Validates write and traversal permissions before filesystem mutations
+verify_permissions() {
+    local target_parent="$1"
+    local target_dir="$2"
+    local raw_dest="${3:-$target_dir}"
+
+    local check_dir="$target_parent"
+    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
+        check_dir="$(dirname "$check_dir")"
+    done
+
+    if [[ -d "$check_dir" && (! -w "$check_dir" || ! -x "$check_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): directory path under ${check_dir} is not writable or searchable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_parent" && (! -w "$target_parent" || ! -x "$target_parent") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): parent directory ${target_parent} is not writable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_dir" && ! -L "$target_dir" && (! -w "$target_dir" || ! -x "$target_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): target directory is not writable${NC}" >&2
+        return 1
+    fi
+
+    return 0
+}
+
 validate_destination() {
     local source_dir="$1"
     local target_parent="$2"
     local target_dir="$3"
     local mode="$4"
     local force="$5"
+    local raw_dest="${6:-$target_dir}"
 
     local src_real
     src_real="$(cd "$source_dir" 2>/dev/null && pwd -P || echo "$source_dir")"
@@ -225,22 +256,7 @@ validate_destination() {
         p="$(dirname "$p")"
     done
 
-    local check_dir="$target_parent"
-    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
-        check_dir="$(dirname "$check_dir")"
-    done
-    if [[ -d "$check_dir" && ! -w "$check_dir" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory path under ${check_dir}${NC}" >&2
-        return 1
-    fi
-
-    if [[ -d "$target_parent" && ! -w "$target_parent" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory parent: ${target_parent}${NC}" >&2
-        return 1
-    fi
-
-    if [[ -d "$target_dir" && ! -L "$target_dir" && ! -w "$target_dir" ]]; then
-        echo -e "${RED}Error: Permission denied: Target directory is not writable: ${target_dir}${NC}" >&2
+    if ! verify_permissions "$target_parent" "$target_dir" "$raw_dest"; then
         return 1
     fi
 
@@ -699,7 +715,7 @@ main() {
             target_dir="${dest}/MqlDeveloper"
         fi
 
-        validate_destination "$source_inc_dir" "$target_parent" "$target_dir" "$MODE" "$FORCE"
+        validate_destination "$source_inc_dir" "$target_parent" "$target_dir" "$MODE" "$FORCE" "$LINK_INCLUDES_DEST"
 
         install_includes "$source_inc_dir" "$target_dir" "$target_parent" "$MODE" "$DRY_RUN" "$FORCE"
         exit 0

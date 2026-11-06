@@ -392,6 +392,102 @@ class TestSync(unittest.TestCase):
         self.assertTrue(target_link_install.exists())
         self.assertEqual(target_link_install.resolve(), SOURCE_INCLUDE_DIR.resolve())
 
+    def test_scenario_ERR_SYNC_PERMISSION(self):
+        """[ERR-SYNC-PERMISSION] Permission denied when writing to destination directory."""
+        # 1. scripts/sync-includes.sh with unwritable parent path
+        ro_parent = self.consumer_workspace / "ro_sync_parent"
+        ro_parent.mkdir(parents=True, exist_ok=True)
+        dest_sync = ro_parent / "nested" / "Include"
+        os.chmod(ro_parent, 0o555)
+        try:
+            res_sync = subprocess.run(
+                ["bash", str(SYNC_SCRIPT), "--dest", str(dest_sync)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_sync.returncode, 1, f"Expected exit 1: {res_sync.stderr}")
+            self.assertIn("permission", res_sync.stderr.lower())
+            self.assertIn(str(dest_sync), res_sync.stderr)
+            self.assertFalse(dest_sync.exists(), f"Destination {dest_sync} must not be created")
+        finally:
+            os.chmod(ro_parent, 0o755)
+
+        # 2. install.sh --link-includes with unwritable parent path
+        ro_parent_install = self.consumer_workspace / "ro_install_parent"
+        ro_parent_install.mkdir(parents=True, exist_ok=True)
+        dest_install = ro_parent_install / "nested" / "Include"
+        os.chmod(ro_parent_install, 0o555)
+        try:
+            res_inst = subprocess.run(
+                ["bash", str(INSTALL_SCRIPT), "--link-includes", str(dest_install)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_inst.returncode, 1, f"Expected exit 1: {res_inst.stderr}")
+            self.assertIn("permission", res_inst.stderr.lower())
+            self.assertIn(str(dest_install), res_inst.stderr)
+            self.assertFalse(dest_install.exists(), f"Destination {dest_install} must not be created")
+        finally:
+            os.chmod(ro_parent_install, 0o755)
+
+        # 3. Direct unwritable target directory
+        ro_target = self.consumer_workspace / "ro_target" / "MqlDeveloper"
+        ro_target.mkdir(parents=True, exist_ok=True)
+        preserve_file = ro_target / "preserve.txt"
+        preserve_file.write_text("protected content", encoding="utf-8")
+        os.chmod(ro_target, 0o555)
+        try:
+            res_target_sync = subprocess.run(
+                ["bash", str(SYNC_SCRIPT), "--dest", str(ro_target)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_target_sync.returncode, 1)
+            self.assertIn("permission", res_target_sync.stderr.lower())
+            self.assertIn(str(ro_target), res_target_sync.stderr)
+            self.assertEqual(preserve_file.read_text(encoding="utf-8"), "protected content")
+
+            res_target_inst = subprocess.run(
+                ["bash", str(INSTALL_SCRIPT), "--link-includes", str(ro_target)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_target_inst.returncode, 1)
+            self.assertIn("permission", res_target_inst.stderr.lower())
+            self.assertIn(str(ro_target), res_target_inst.stderr)
+            self.assertEqual(preserve_file.read_text(encoding="utf-8"), "protected content")
+        finally:
+            os.chmod(ro_target, 0o755)
+
+        # 4. Target path under restricted/unsearchable directory
+        unsearchable = self.consumer_workspace / "unsearchable_parent"
+        unsearchable.mkdir(parents=True, exist_ok=True)
+        dest_unsearch = unsearchable / "deep" / "Include"
+        os.chmod(unsearchable, 0o000)
+        try:
+            res_unsearch = subprocess.run(
+                ["bash", str(SYNC_SCRIPT), "--dest", str(dest_unsearch)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_unsearch.returncode, 1)
+            self.assertIn("permission", res_unsearch.stderr.lower())
+            self.assertIn(str(dest_unsearch), res_unsearch.stderr)
+        finally:
+            os.chmod(unsearchable, 0o755)
+
+        # 5. Privileged system directory check if running unprivileged
+        if not os.access("/root", os.W_OK):
+            root_dest = Path("/root/mql_forbidden_sync/Include")
+            res_root = subprocess.run(
+                ["bash", str(SYNC_SCRIPT), "--dest", str(root_dest)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_root.returncode, 1)
+            self.assertIn("permission", res_root.stderr.lower())
+            self.assertIn(str(root_dest), res_root.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
