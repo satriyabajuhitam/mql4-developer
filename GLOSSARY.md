@@ -98,3 +98,13 @@ _Avoid_: Unchecked execution, aggressive retry spam
 **Two-Step ECN Execution**:
 An order placement protocol where an order is opened without Stop Loss or Take Profit to satisfy ECN market execution rules, followed immediately by an `OrderModify` call once the order ticket is assigned.
 _Avoid_: Direct SL/TP submission, single-step ECN order
+
+<a id="telegram-transport-client"></a>
+**Telegram Transport Client**:
+A modular native MQL4 networking wrapper encapsulating pure RFC 8259 JSON parsing (`JAson.mqh`) for outbound alerts, notifications, and webhook communication without external Windows DLLs.
+_Avoid_: Inlined WebRequest scripts, manual StringFind JSON parsing
+
+<a id="include-synchronization"></a>
+**Include Synchronization**:
+The deterministic mechanism of symlinking or mirroring plugin header directories (`include/MqlDeveloper/`) into consumer workspaces or MetaTrader terminal include structures (`MQL4/Include/MqlDeveloper`).
+_Avoid_: Ad-hoc header copying, unmapped include paths
