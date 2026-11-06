@@ -16,6 +16,8 @@ PROJECT_PATH="."
 DRY_RUN="false"
 FORCE="false"
 TEST_COLLISION="false"
+LINK_INCLUDES="false"
+LINK_INCLUDES_DEST=""
 
 print_header() {
     echo -e "${BLUE}${BOLD}=================================================================${NC}"
@@ -33,6 +35,7 @@ Options:
   --symlink, -s         Link source directory (default)
   --copy, -c            Copy plugin directory and assets physically
   --source <dir>        Override source directory containing plugin.json
+  --link-includes <dir> Link or copy include/MqlDeveloper/ headers to target Include directory
   --force, -f           Overwrite existing target directory if collision detected
   --dry-run             Validate manifest and parameters without modifying filesystem
   --test-collision      Run destination collision and permission pre-flight test suite
@@ -157,12 +160,61 @@ if not verify_script.is_file():
 PYEOF
 }
 
+# Seam: verify_permissions
+# Validates write and traversal permissions before filesystem mutations
+verify_permissions() {
+    local target_parent="$1"
+    local target_dir="$2"
+    local raw_dest="${3:-$target_dir}"
+    local mode="${4:-symlink}"
+
+    local check_dir="$target_parent"
+    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
+        check_dir="$(dirname "$check_dir")"
+    done
+
+    if [[ -d "$check_dir" && (! -w "$check_dir" || ! -x "$check_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): directory path under ${check_dir} is not writable or searchable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_parent" && (! -w "$target_parent" || ! -x "$target_parent") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): parent directory ${target_parent} is not writable${NC}" >&2
+        return 1
+    fi
+
+    if [[ -d "$target_dir" && ! -L "$target_dir" && (! -w "$target_dir" || ! -x "$target_dir") ]]; then
+        echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): target directory is not writable${NC}" >&2
+        return 1
+    fi
+
+    # Active probe: Verify that symlink or file creation is actually permitted by the filesystem
+    if [[ "$mode" == "symlink" ]]; then
+        local probe_link="${check_dir}/.mql_perm_probe_$$"
+        if ! ln -s . "$probe_link" 2>/dev/null; then
+            echo -e "${RED}Error: Permission denied: Cannot establish symlink under ${check_dir} for target destination ${target_dir} (${raw_dest}): symlink creation restricted or unsupported on filesystem${NC}" >&2
+            return 1
+        fi
+        rm -f "$probe_link" 2>/dev/null || true
+    else
+        local probe_file="${check_dir}/.mql_perm_probe_$$"
+        if ! touch "$probe_file" 2>/dev/null; then
+            echo -e "${RED}Error: Permission denied: Cannot create files under ${check_dir} for target destination ${target_dir} (${raw_dest}): filesystem write restricted or read-only${NC}" >&2
+            return 1
+        fi
+        rm -f "$probe_file" 2>/dev/null || true
+    fi
+
+    return 0
+}
+
 validate_destination() {
     local source_dir="$1"
     local target_parent="$2"
     local target_dir="$3"
     local mode="$4"
     local force="$5"
+    local raw_dest="${6:-$target_dir}"
 
     local src_real
     src_real="$(cd "$source_dir" 2>/dev/null && pwd -P || echo "$source_dir")"
@@ -222,22 +274,7 @@ validate_destination() {
         p="$(dirname "$p")"
     done
 
-    local check_dir="$target_parent"
-    while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
-        check_dir="$(dirname "$check_dir")"
-    done
-    if [[ -d "$check_dir" && ! -w "$check_dir" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory path under ${check_dir}${NC}" >&2
-        return 1
-    fi
-
-    if [[ -d "$target_parent" && ! -w "$target_parent" ]]; then
-        echo -e "${RED}Error: Permission denied: Cannot write to target directory parent: ${target_parent}${NC}" >&2
-        return 1
-    fi
-
-    if [[ -d "$target_dir" && ! -L "$target_dir" && ! -w "$target_dir" ]]; then
-        echo -e "${RED}Error: Permission denied: Target directory is not writable: ${target_dir}${NC}" >&2
+    if ! verify_permissions "$target_parent" "$target_dir" "$raw_dest" "$mode"; then
         return 1
     fi
 
@@ -247,7 +284,11 @@ validate_destination() {
             link_target="$(readlink "$target_dir")"
             local link_real
             link_real="$(cd "$(dirname "$target_dir")" 2>/dev/null && cd "$link_target" 2>/dev/null && pwd -P || echo "$link_target")"
-            if [[ "$mode" == "symlink" && "$link_real" == "$src_real" ]]; then
+            if [[ "$mode" == "symlink" && "$link_real" == "$src_real" && -e "$target_dir" ]]; then
+                return 0
+            fi
+            if [[ "$mode" == "symlink" && ! -e "$target_dir" ]]; then
+                # Broken symlink detected; allow healing
                 return 0
             fi
             if [[ "$force" != "true" ]]; then
@@ -322,6 +363,7 @@ install_plugin() {
         [[ -d "${source_dir}/include" ]] && cp -r "${source_dir}/include" "${staging_dir}/"
         [[ -f "${source_dir}/README.md" ]] && cp "${source_dir}/README.md" "${staging_dir}/"
         [[ -f "${source_dir}/LICENSE" ]] && cp "${source_dir}/LICENSE" "${staging_dir}/"
+        [[ -f "${source_dir}/hooks.json.template" ]] && cp "${source_dir}/hooks.json.template" "${staging_dir}/"
 
         chmod +x "${staging_dir}/scripts/"*.sh 2>/dev/null || true
         [[ -f "${staging_dir}/install.sh" ]] && chmod +x "${staging_dir}/install.sh" 2>/dev/null || true
@@ -334,6 +376,71 @@ install_plugin() {
         trap - ERR INT TERM HUP
         echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${target_dir}${NC}"
     fi
+}
+
+install_includes() {
+    local source_inc_dir="$1"
+    local target_dir="$2"
+    local target_parent="$3"
+    local mode="$4"
+    local dry_run="$5"
+    local force="$6"
+
+    if [[ "$dry_run" == "true" ]]; then
+        echo -e "${YELLOW}Dry run mode active: No filesystem modifications performed.${NC}"
+        echo -e "  Source: ${source_inc_dir}"
+        echo -e "  Target: ${target_dir}"
+        echo -e "  Mode:   ${mode}"
+        echo -e "${GREEN}✔ Include synchronization parameters verified successfully.${NC}"
+        return 0
+    fi
+
+    mkdir -p "${target_parent}"
+
+    if [[ "$mode" == "symlink" ]]; then
+        if [[ -L "${target_dir}" ]]; then
+            local current_link
+            current_link="$(readlink "${target_dir}")"
+            local current_real src_real
+            current_real="$(cd "$(dirname "${target_dir}")" 2>/dev/null && cd "$current_link" 2>/dev/null && pwd -P || echo "$current_link")"
+            src_real="$(cd "$source_inc_dir" 2>/dev/null && pwd -P || echo "$source_inc_dir")"
+            if [[ "$current_real" == "$src_real" && -e "${target_dir}" ]]; then
+                echo -e "${GREEN}✔ Symlink already up to date: ${target_dir} -> ${source_inc_dir}${NC}"
+                return 0
+            fi
+        fi
+
+        if [[ -e "${target_dir}" || -L "${target_dir}" ]]; then
+            rm -rf "${target_dir}"
+        fi
+
+        ln -sfn "${source_inc_dir}" "${target_dir}"
+        echo -e "${GREEN}✔ Successfully symlinked MqlDeveloper includes to ${target_dir}${NC}"
+    else
+        local staging_dir
+        staging_dir="$(mktemp -d "${target_parent}/.MqlDeveloper.staging.XXXXXX")"
+        trap 'rm -rf "${staging_dir}"' ERR INT TERM HUP
+
+        cp -r "${source_inc_dir}/." "${staging_dir}/"
+
+        if [[ -e "${target_dir}" || -L "${target_dir}" ]]; then
+            rm -rf "${target_dir}"
+        fi
+
+        mv "${staging_dir}" "${target_dir}"
+        trap - ERR INT TERM HUP
+        echo -e "${GREEN}✔ Successfully copied MqlDeveloper includes to ${target_dir}${NC}"
+    fi
+
+    local deployed_mqh
+    for deployed_mqh in "${target_dir}"/*.mqh; do
+        if [[ -f "$deployed_mqh" ]]; then
+            if ! grep -q "#property strict" "$deployed_mqh"; then
+                echo -e "${RED}Error: Deployed header missing #property strict: ${deployed_mqh}${NC}" >&2
+                return 1
+            fi
+        fi
+    done
 }
 
 run_collision_tests() {
@@ -564,6 +671,15 @@ main() {
                 FORCE="true"
                 shift
                 ;;
+            --link-includes)
+                LINK_INCLUDES="true"
+                LINK_INCLUDES_DEST="${2:-}"
+                if [[ -z "$LINK_INCLUDES_DEST" || "$LINK_INCLUDES_DEST" == --* ]]; then
+                    echo -e "${RED}Error: --link-includes requires a directory path.${NC}" >&2
+                    exit 1
+                fi
+                shift 2
+                ;;
             --dry-run)
                 DRY_RUN="true"
                 shift
@@ -584,6 +700,44 @@ main() {
 
     if [[ "$TEST_COLLISION" == "true" ]]; then
         run_collision_tests "$SOURCE_DIR"
+        exit 0
+    fi
+
+    if [[ "$LINK_INCLUDES" == "true" ]]; then
+        local source_inc_dir="${SOURCE_DIR}/include/MqlDeveloper"
+        if [[ ! -d "$source_inc_dir" ]]; then
+            echo -e "${RED}Error: Source include directory does not exist: ${source_inc_dir}${NC}" >&2
+            exit 1
+        fi
+
+        local mqh_count
+        mqh_count="$(find "$source_inc_dir" -maxdepth 1 -name "*.mqh" | wc -l)"
+        if [[ "$mqh_count" -eq 0 ]]; then
+            echo -e "${RED}Error: Source include directory contains no .mqh header files: ${source_inc_dir}${NC}" >&2
+            exit 1
+        fi
+
+        local dest="${LINK_INCLUDES_DEST%/}"
+        while [[ "$dest" == */ && "$dest" != "/" ]]; do
+            dest="${dest%/}"
+        done
+
+        local target_parent
+        local target_dir
+
+        if [[ "$(basename "$dest")" == "MqlDeveloper" ]]; then
+            target_dir="$dest"
+            target_parent="$(dirname "$dest")"
+        else
+            target_parent="$dest"
+            target_dir="${dest}/MqlDeveloper"
+        fi
+
+        if ! validate_destination "$source_inc_dir" "$target_parent" "$target_dir" "$MODE" "$FORCE" "$LINK_INCLUDES_DEST"; then
+            exit 1
+        fi
+
+        install_includes "$source_inc_dir" "$target_dir" "$target_parent" "$MODE" "$DRY_RUN" "$FORCE"
         exit 0
     fi
 
@@ -608,7 +762,9 @@ main() {
         target_dir="${target_parent}/${PLUGIN_NAME}"
     fi
 
-    validate_destination "$SOURCE_DIR" "$target_parent" "$target_dir" "$MODE" "$FORCE"
+    if ! validate_destination "$SOURCE_DIR" "$target_parent" "$target_dir" "$MODE" "$FORCE"; then
+        exit 1
+    fi
 
     install_plugin "$SOURCE_DIR" "$target_dir" "$target_parent" "$MODE" "$DRY_RUN" "$FORCE"
 }

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/hooks.json",
+  "description": "Lifecycle quality gate for MQL4/MQL5 compilation verification on modified files",
+  "mql-compilation-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "mql_files=$( { git diff --name-only HEAD 2>/dev/null || true; git diff --name-only 2>/dev/null || true; git diff --cached --name-only 2>/dev/null || true; git ls-files --others --exclude-standard 2>/dev/null || true; } | grep -E '\\.(mq4|mqh)$' | sort -u || true ); if [ -z \"$mql_files\" ]; then exit 0; fi; if [ ! -f \"./scripts/verify-mql.sh\" ] || [ ! -x \"./scripts/verify-mql.sh\" ]; then echo \"Error: Compiler harness ./scripts/verify-mql.sh is missing or not executable. Run chmod +x ./scripts/verify-mql.sh or ./install.sh\" >&2; exit 1; fi; OLDIFS=\"$IFS\"; IFS=\"$(printf '\\n\\b')\"; for f in $mql_files; do IFS=\"$OLDIFS\"; if [ -n \"$f\" ] && [ -f \"$f\" ]; then ./scripts/verify-mql.sh --file \"$f\" --strict || exit 1; fi; IFS=\"$(printf '\\n\\b')\"; done; IFS=\"$OLDIFS\"",
+        "timeout": 60
+      }
+    ]
+  }
+}
