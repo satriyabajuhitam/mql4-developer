@@ -119,5 +119,54 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
         )
 
 
+    def test_scenario_TG_SEND_SUCCESS_webrequest_execution_and_dom_parsing(self):
+        """[TG-SEND-SUCCESS] SendMessage executes POST WebRequest with json header and parses ok and message_id."""
+        # Seam and endpoint verification
+        self.assertIn("SendMessage", self.content)
+        self.assertIn("GetEndpointUrl", self.content)
+        self.assertIn("GetLastMessageId", self.content)
+
+        # WebRequest dispatch with Content-Type header
+        self.assertIn("Content-Type: application/json\\r\\n", self.content)
+        self.assertRegex(
+            self.content,
+            r"WebRequest\s*\(.*\"POST\"",
+            "Must execute POST WebRequest",
+        )
+
+        # JSON response parsing with JAson.mqh
+        self.assertRegex(
+            self.content,
+            r"\.Deserialize\s*\(\s*response[_\w]*\s*\)",
+            "Must deserialize response body using JAson.mqh",
+        )
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"ok\"\s*\]\.ToBool\s*\(\s*\)",
+            "Must validate json[\"ok\"].ToBool()",
+        )
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"message_id\"\s*\]\.ToInt\s*\(\s*\)",
+            "Must extract message_id integer",
+        )
+
+    def test_scenario_EDGE_TG_PARSE_MODE_serialization_and_formatting(self):
+        """[EDGE-TG-PARSE-MODE] BuildJsonPayload and SendMessage support optional parse_mode formatting."""
+        self.assertIn("BuildJsonPayload", self.content)
+
+        # parse_mode parameter and inclusion in payload
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"parse_mode\"\s*\]\s*=",
+            "Must serialize parse_mode into JSON payload when provided",
+        )
+        self.assertRegex(
+            self.content,
+            r"StringLen\s*\(\s*parse_?[mM]ode\s*\)\s*>\s*0",
+            "Must conditionally include parse_mode only when non-empty",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

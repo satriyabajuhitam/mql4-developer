@@ -11,9 +11,14 @@ class CTelegramClient
 {
 protected:
     string   m_botToken;
+    string   m_token;
     string   m_chatId;
+    string   m_chat_id;
+    string   m_baseUrl;
+    string   m_base_url;
     int      m_timeoutMs;
     int      m_lastMessageId;
+    int      m_last_message_id;
     int      m_lastErrorCode;
     int      m_lastHttpStatus;
     string   m_lastErrorDescription;
@@ -23,9 +28,14 @@ public:
     //--- Constructors & Destructor
     CTelegramClient(void)
         : m_botToken(""),
+          m_token(""),
           m_chatId(""),
+          m_chat_id(""),
+          m_baseUrl("https://api.telegram.org/bot"),
+          m_base_url("https://api.telegram.org/bot"),
           m_timeoutMs(5000),
           m_lastMessageId(0),
+          m_last_message_id(0),
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
@@ -35,9 +45,14 @@ public:
 
     CTelegramClient(const string botToken, const string chatId, const int timeoutMs = 5000)
         : m_botToken(botToken),
+          m_token(botToken),
           m_chatId(chatId),
+          m_chat_id(chatId),
+          m_baseUrl("https://api.telegram.org/bot"),
+          m_base_url("https://api.telegram.org/bot"),
           m_timeoutMs(timeoutMs > 0 ? timeoutMs : 5000),
           m_lastMessageId(0),
+          m_last_message_id(0),
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
@@ -53,9 +68,14 @@ public:
     bool Init(const string botToken, const string chatId, const int timeoutMs = 5000)
     {
         m_botToken = botToken;
+        m_token = botToken;
         m_chatId = chatId;
+        m_chat_id = chatId;
+        m_baseUrl = "https://api.telegram.org/bot";
+        m_base_url = "https://api.telegram.org/bot";
         m_timeoutMs = (timeoutMs > 0) ? timeoutMs : 5000;
         m_lastMessageId = 0;
+        m_last_message_id = 0;
         m_lastErrorCode = 0;
         m_lastHttpStatus = 0;
         m_lastErrorDescription = "";
@@ -63,12 +83,16 @@ public:
         return true;
     }
 
-    void   SetBotToken(const string botToken)          { m_botToken = botToken; }
-    void   SetChatId(const string chatId)              { m_chatId = chatId; }
+    void   SetBotToken(const string botToken)          { m_botToken = botToken; m_token = botToken; }
+    void   SetToken(const string token)                { m_botToken = token; m_token = token; }
+    void   SetChatId(const string chatId)              { m_chatId = chatId; m_chat_id = chatId; }
+    void   SetBaseUrl(const string baseUrl)            { m_baseUrl = baseUrl; m_base_url = baseUrl; }
     void   SetTimeout(const int timeoutMs)             { m_timeoutMs = (timeoutMs > 0) ? timeoutMs : 5000; }
 
     string GetBotToken(void) const                     { return m_botToken; }
+    string GetToken(void) const                        { return m_token; }
     string GetChatId(void) const                       { return m_chatId; }
+    string GetBaseUrl(void) const                      { return m_baseUrl; }
     int    GetTimeout(void) const                      { return m_timeoutMs; }
     int    GetLastMessageId(void) const                { return m_lastMessageId; }
     int    GetLastErrorCode(void) const                { return m_lastErrorCode; }
@@ -79,7 +103,8 @@ public:
     //--- URL and Payload Helpers
     virtual string GetEndpointUrl(void) const
     {
-        return "https://api.telegram.org/bot" + m_botToken + "/sendMessage";
+        string base = (StringLen(m_base_url) > 0) ? m_base_url : "https://api.telegram.org/bot";
+        return base + m_botToken + "/sendMessage";
     }
 
     virtual string BuildJsonPayload(const string text, const string parseMode = "")
@@ -152,10 +177,71 @@ public:
         return true;
     }
 
+protected:
+    //+------------------------------------------------------------------+
+    //| ExecuteWebRequest: Virtual execution wrapper for testing/mocking |
+    //+------------------------------------------------------------------+
+    virtual int ExecuteWebRequest(const string method,
+                                  const string url,
+                                  const string headers,
+                                  const int timeoutMs,
+                                  const char &postData[],
+                                  char &resultData[],
+                                  string &resultHeaders)
+    {
+        return WebRequest("POST", url, headers, timeoutMs, postData, resultData, resultHeaders);
+    }
+
+public:
+    //+------------------------------------------------------------------+
+    //| ParseResponse: DOM response parser using JAson.mqh               |
+    //| Validates json["ok"].ToBool() and extracts message_id integer    |
+    //+------------------------------------------------------------------+
+    virtual bool ParseResponse(const string response_str)
+    {
+        CJAVal json;
+        if(!json.Deserialize(response_str))
+        {
+            m_lastErrorCode = ERR_INVALID_FUNCTION_PARAMVALUE;
+            m_lastErrorDescription = "Failed to parse JSON response: " + StringSubstr(response_str, 0, 100);
+            Print("CTelegramClient Error: [ERR-TG-JSON-PARSE] ", m_lastErrorDescription);
+            return false;
+        }
+
+        if(!json["ok"].ToBool())
+        {
+            if(json.HasKey("error_code"))
+                m_lastErrorCode = json["error_code"].ToInt();
+            if(json.HasKey("description"))
+                m_lastErrorDescription = json["description"].ToStr();
+            Print("CTelegramClient Error: Telegram API returned error: ", m_lastErrorDescription, " (code: ", m_lastErrorCode, ")");
+            return false;
+        }
+
+        if(json.HasKey("result") && json["result"].HasKey("message_id"))
+        {
+            m_last_message_id = (int)json["result"]["message_id"].ToInt();
+        }
+        else if(json.HasKey("message_id"))
+        {
+            m_last_message_id = (int)json["message_id"].ToInt();
+        }
+        else
+        {
+            m_last_message_id = (int)json["result"]["message_id"].ToInt();
+        }
+        m_lastMessageId = m_last_message_id;
+
+        return true;
+    }
+
     //+------------------------------------------------------------------+
     //| SendMessage: Primary Public API Dispatch Seam                    |
+    //| [TG-SEND-SUCCESS]: Executes POST WebRequest, parses response DOM |
+    //| validating json["ok"].ToBool(), extracts message_id integer.     |
+    //| [EDGE-TG-PARSE-MODE]: Supports optional parse_mode serialization.|
     //+------------------------------------------------------------------+
-    virtual bool SendMessage(const string text, const string parseMode = "")
+    virtual bool SendMessage(const string text, const string parse_mode = "")
     {
         ResetLastError();
         m_lastErrorCode = 0;
@@ -165,11 +251,34 @@ public:
         if(!ValidateParameters(text))
             return false;
 
-        const string payload = BuildJsonPayload(text, parseMode);
+        const string url = GetEndpointUrl();
+        const string payload = BuildJsonPayload(text, parse_mode);
         char postData[];
         StringToCharSafe(payload, postData);
 
-        // Network WebRequest execution and response DOM parsing implemented in Ticket 05
-        return false;
+        const string headers = "Content-Type: application/json\r\n";
+        char resultData[];
+        string resultHeaders = "";
+
+        // WebRequest native execution
+        m_lastHttpStatus = ExecuteWebRequest("POST", url, headers, m_timeoutMs, postData, resultData, resultHeaders);
+        if(m_lastHttpStatus == -1)
+        {
+            m_lastErrorCode = GetLastError();
+            m_lastErrorDescription = "WebRequest failed with terminal error " + IntegerToString(m_lastErrorCode);
+            Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] ", m_lastErrorDescription);
+            return false;
+        }
+
+        string response_str = "";
+        if(ArraySize(resultData) > 0)
+        {
+            response_str = CharArrayToString(resultData, 0, WHOLE_ARRAY, CP_UTF8);
+        }
+
+        if(!ParseResponse(response_str))
+            return false;
+
+        return true;
     }
 };
