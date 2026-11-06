@@ -584,6 +584,121 @@ bool TestMalformedJsonResponseRecovery()
     return true;
 }
 
+bool TestRateLimitAndCooldownBackoff()
+{
+    // [EDGE-TG-RATE-LIMIT]: Rate limiting handling and backoff on Telegram HTTP 429
+    string token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+    string chatId = "-100123456789";
+
+    // Subcase 1: Process HTTP 429 response with parameters.retry_after
+    {
+        CMockTelegramClient client(token, chatId);
+        string resp429 = "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests: retry after 5\",\"parameters\":{\"retry_after\":5}}";
+        client.SetMockResponse(429, resp429);
+
+        datetime beforeCall = TimeCurrent();
+        bool result = client.SendMessage("Test Rate Limit");
+
+        if(result)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] SendMessage returned true on HTTP 429 response");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 429)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected HTTP status 429, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 429)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected error code 429, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        datetime cooldownUntil = client.GetCooldownUntil();
+        datetime expectedCooldown = beforeCall + 5;
+        if(cooldownUntil != expectedCooldown)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected cooldownUntil ", expectedCooldown, ", got: ", cooldownUntil);
+            return false;
+        }
+
+        if(!client.IsInCooldown())
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected IsInCooldown() to return true");
+            return false;
+        }
+
+        // Subcase 2: Immediate retry storm prevention while in cooldown
+        // Set mock to 200 OK to ensure that if SendMessage is called, it would succeed if not blocked by cooldown
+        client.SetMockResponse(200, "{\"ok\":true,\"result\":{\"message_id\":99999}}");
+
+        bool retryResult = client.SendMessage("Immediate Retry During Cooldown");
+        if(retryResult)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] SendMessage during active cooldown returned true");
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 429)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected error code 429 on cooldown abort, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        // Subcase 3: Once cooldown is reset, SendMessage dispatches normally
+        client.ResetCooldown();
+        if(client.IsInCooldown())
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected IsInCooldown() to return false after ResetCooldown()");
+            return false;
+        }
+
+        bool afterCooldownResult = client.SendMessage("Message after cooldown reset");
+        if(!afterCooldownResult)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] SendMessage failed after cooldown was reset");
+            return false;
+        }
+
+        if(client.GetLastMessageId() != 99999)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] Expected message_id 99999 after cooldown, got: ", client.GetLastMessageId());
+            return false;
+        }
+    }
+
+    // Subcase 4: Direct HandleRateLimit seam testing
+    {
+        CTelegramClient directClient;
+        CJAVal json429;
+        json429.Deserialize("{\"ok\":false,\"error_code\":429,\"parameters\":{\"retry_after\":12}}");
+
+        datetime beforeSeam = TimeCurrent();
+        directClient.HandleRateLimit(json429);
+
+        if(directClient.GetCooldownUntil() != beforeSeam + 12)
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] HandleRateLimit seam did not set cooldown to TimeCurrent() + 12");
+            json429.Clear();
+            return false;
+        }
+
+        if(!directClient.IsInCooldown())
+        {
+            Print("FAILED: [EDGE-TG-RATE-LIMIT] HandleRateLimit seam directClient.IsInCooldown() returned false");
+            json429.Clear();
+            return false;
+        }
+
+        json429.Clear();
+    }
+
+    return true;
+}
+
 int OnInit()
 {
     Print("Running CTelegramClient Unit Tests...");
@@ -604,6 +719,9 @@ int OnInit()
         return(INIT_FAILED);
 
     if(!TestMalformedJsonResponseRecovery())
+        return(INIT_FAILED);
+
+    if(!TestRateLimitAndCooldownBackoff())
         return(INIT_FAILED);
         
     Print("All CTelegramClient Unit Tests Passed.");

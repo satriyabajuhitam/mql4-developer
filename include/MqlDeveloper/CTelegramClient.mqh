@@ -22,6 +22,7 @@ protected:
     int      m_lastErrorCode;
     int      m_lastHttpStatus;
     string   m_lastErrorDescription;
+    datetime m_cooldownUntil;
     datetime m_rateLimitResetTime;
 
 public:
@@ -39,6 +40,7 @@ public:
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
+          m_cooldownUntil(0),
           m_rateLimitResetTime(0)
     {
     }
@@ -56,6 +58,7 @@ public:
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
+          m_cooldownUntil(0),
           m_rateLimitResetTime(0)
     {
     }
@@ -79,6 +82,7 @@ public:
         m_lastErrorCode = 0;
         m_lastHttpStatus = 0;
         m_lastErrorDescription = "";
+        m_cooldownUntil = 0;
         m_rateLimitResetTime = 0;
         return true;
     }
@@ -89,16 +93,25 @@ public:
     void   SetBaseUrl(const string baseUrl)            { m_baseUrl = baseUrl; m_base_url = baseUrl; }
     void   SetTimeout(const int timeoutMs)             { m_timeoutMs = (timeoutMs > 0) ? timeoutMs : 5000; }
 
-    string GetBotToken(void) const                     { return m_botToken; }
-    string GetToken(void) const                        { return m_token; }
-    string GetChatId(void) const                       { return m_chatId; }
-    string GetBaseUrl(void) const                      { return m_baseUrl; }
-    int    GetTimeout(void) const                      { return m_timeoutMs; }
-    int    GetLastMessageId(void) const                { return m_lastMessageId; }
-    int    GetLastErrorCode(void) const                { return m_lastErrorCode; }
-    int    GetLastHttpStatus(void) const               { return m_lastHttpStatus; }
-    string GetLastErrorDescription(void) const         { return m_lastErrorDescription; }
-    datetime GetRateLimitResetTime(void) const         { return m_rateLimitResetTime; }
+    string   GetBotToken(void) const                   { return m_botToken; }
+    string   GetToken(void) const                      { return m_token; }
+    string   GetChatId(void) const                     { return m_chatId; }
+    string   GetBaseUrl(void) const                    { return m_baseUrl; }
+    int      GetTimeout(void) const                    { return m_timeoutMs; }
+    int      GetLastMessageId(void) const              { return m_lastMessageId; }
+    int      GetLastErrorCode(void) const              { return m_lastErrorCode; }
+    int      GetLastHttpStatus(void) const             { return m_lastHttpStatus; }
+    string   GetLastErrorDescription(void) const       { return m_lastErrorDescription; }
+    datetime GetCooldownUntil(void) const              { return m_cooldownUntil; }
+    datetime GetRateLimitResetTime(void) const         { return m_cooldownUntil; }
+    bool     IsInCooldown(void) const                  { return (TimeCurrent() < m_cooldownUntil); }
+    int      GetRemainingCooldown(void) const
+    {
+        const datetime now = TimeCurrent();
+        return (m_cooldownUntil > now) ? (int)(m_cooldownUntil - now) : 0;
+    }
+    void     SetCooldownUntil(const datetime cooldown) { m_cooldownUntil = cooldown; m_rateLimitResetTime = cooldown; }
+    void     ResetCooldown(void)                       { m_cooldownUntil = 0; m_rateLimitResetTime = 0; }
 
     //--- URL and Payload Helpers
     virtual string GetEndpointUrl(void) const
@@ -194,9 +207,44 @@ protected:
 
 public:
     //+------------------------------------------------------------------+
+    //| HandleRateLimit: Rate Limiting & Cooldown Backoff Handler        |
+    //| [EDGE-TG-RATE-LIMIT]: Parses parameters.retry_after via JAson,   |
+    //| logs backoff duration, records m_cooldownUntil timestamp.        |
+    //+------------------------------------------------------------------+
+    virtual bool HandleRateLimit(const int retryAfterSeconds)
+    {
+        int retryAfter = (retryAfterSeconds > 0) ? retryAfterSeconds : 5;
+        m_cooldownUntil = TimeCurrent() + retryAfter;
+        m_rateLimitResetTime = m_cooldownUntil;
+
+        PrintFormat("CTelegramClient Warning: [EDGE-TG-RATE-LIMIT] Rate limit encountered (HTTP 429). Mandatory backoff duration: %d seconds. Cooldown until %s",
+                    retryAfter, TimeToString(m_cooldownUntil, TIME_DATE | TIME_SECONDS));
+        return true;
+    }
+
+    virtual bool HandleRateLimit(CJAVal &jsonResponse)
+    {
+        int retryAfter = 0;
+        if(jsonResponse.HasKey("parameters") && jsonResponse["parameters"].HasKey("retry_after"))
+        {
+            retryAfter = (int)jsonResponse["parameters"]["retry_after"].ToInt();
+        }
+        else if(jsonResponse.HasKey("retry_after"))
+        {
+            retryAfter = (int)jsonResponse["retry_after"].ToInt();
+        }
+
+        if(retryAfter <= 0)
+            retryAfter = 5;
+
+        return HandleRateLimit(retryAfter);
+    }
+
+    //+------------------------------------------------------------------+
     //| ParseResponse: DOM response parser using JAson.mqh               |
     //| [ERR-TG-JSON-PARSE]: Handles malformed/non-JSON content safely.  |
     //| [ERR-TG-HTTP-FAIL]: Parses Telegram error description and code.  |
+    //| [EDGE-TG-RATE-LIMIT]: Detects HTTP 429 and activates cooldown.   |
     //+------------------------------------------------------------------+
     virtual bool ParseResponse(const string response_str)
     {
@@ -223,6 +271,11 @@ public:
                 m_lastErrorDescription = json["description"].ToStr();
             else
                 m_lastErrorDescription = "Telegram API error";
+
+            if(m_lastHttpStatus == 429 || m_lastErrorCode == 429)
+            {
+                HandleRateLimit(json);
+            }
 
             Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] Telegram API returned HTTP status ", m_lastHttpStatus, 
                   " (code: ", m_lastErrorCode, ", description: '", m_lastErrorDescription, "')");
@@ -255,6 +308,7 @@ public:
     //| [ERR-TG-HTTP-FAIL]: Captures terminal and HTTP errors via        |
     //| GetLastError(), parses error description, logs diagnostics.      |
     //| [EDGE-TG-PARSE-MODE]: Supports optional parse_mode serialization.|
+    //| [EDGE-TG-RATE-LIMIT]: Checks cooldown to prevent retry storms.   |
     //+------------------------------------------------------------------+
     virtual bool SendMessage(const string text, const string parse_mode = "")
     {
@@ -262,6 +316,17 @@ public:
         m_lastErrorCode = 0;
         m_lastHttpStatus = 0;
         m_lastErrorDescription = "";
+
+        if(TimeCurrent() < m_cooldownUntil)
+        {
+            const int remaining = (int)(m_cooldownUntil - TimeCurrent());
+            m_lastErrorCode = 429;
+            m_lastHttpStatus = 429;
+            m_lastErrorDescription = "Rate limit cooldown active. Cooldown remaining: " + IntegerToString(remaining) + " seconds";
+            PrintFormat("CTelegramClient Warning: [EDGE-TG-RATE-LIMIT] Dispatch aborted. Rate limit cooldown active for another %d seconds (until %s).",
+                        remaining, TimeToString(m_cooldownUntil, TIME_DATE | TIME_SECONDS));
+            return false;
+        }
 
         if(!ValidateParameters(text))
             return false;
@@ -302,12 +367,22 @@ public:
             const int sysErr = GetLastError();
             m_lastErrorCode = (sysErr != 0) ? sysErr : m_lastHttpStatus;
             m_lastErrorDescription = "HTTP server error: status " + IntegerToString(m_lastHttpStatus);
+            if(m_lastHttpStatus == 429)
+            {
+                HandleRateLimit(5);
+            }
             Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] WebRequest failed with HTTP status ", m_lastHttpStatus, " (code: ", m_lastErrorCode, ")");
             return false;
         }
 
         if(!ParseResponse(response_str))
+        {
+            if(m_lastHttpStatus == 429 && m_cooldownUntil <= TimeCurrent())
+            {
+                HandleRateLimit(5);
+            }
             return false;
+        }
 
         if(m_lastHttpStatus < 200 || m_lastHttpStatus >= 300)
             return false;

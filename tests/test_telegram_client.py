@@ -222,6 +222,34 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must release DOM structures via Clear() to satisfy Memory Safety Invariant",
         )
 
+    def test_scenario_EDGE_TG_RATE_LIMIT_rate_limiting_and_backoff(self):
+        """[EDGE-TG-RATE-LIMIT] HandleRateLimit parses retry_after via JAson, sets cooldown timestamp, guards retry storms."""
+        self.assertIn("HandleRateLimit", self.content)
+        self.assertIn("GetCooldownUntil", self.content)
+        self.assertIn("IsInCooldown", self.content)
+        self.assertIn("[EDGE-TG-RATE-LIMIT]", self.content)
+
+        # Parse retry_after
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"retry_after\"\s*\]\.ToInt\s*\(\s*\)",
+            "Must parse parameters.retry_after via JAson",
+        )
+
+        # Cooldown tracking
+        self.assertRegex(
+            self.content,
+            r"m_cooldownUntil\s*=\s*TimeCurrent\s*\(\s*\)\s*\+\s*retryAfter",
+            "Must record cooldown expiration timestamp based on TimeCurrent() + retry_after",
+        )
+
+        # Immediate retry storm guard in SendMessage
+        self.assertRegex(
+            self.content,
+            r"TimeCurrent\s*\(\s*\)\s*<\s*m_cooldownUntil",
+            "SendMessage must check cooldown before dispatch to guard against immediate retry storms",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
