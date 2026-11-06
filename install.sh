@@ -250,7 +250,11 @@ validate_destination() {
             link_target="$(readlink "$target_dir")"
             local link_real
             link_real="$(cd "$(dirname "$target_dir")" 2>/dev/null && cd "$link_target" 2>/dev/null && pwd -P || echo "$link_target")"
-            if [[ "$mode" == "symlink" && "$link_real" == "$src_real" ]]; then
+            if [[ "$mode" == "symlink" && "$link_real" == "$src_real" && -e "$target_dir" ]]; then
+                return 0
+            fi
+            if [[ "$mode" == "symlink" && ! -e "$target_dir" ]]; then
+                # Broken symlink detected; allow healing
                 return 0
             fi
             if [[ "$force" != "true" ]]; then
@@ -325,6 +329,7 @@ install_plugin() {
         [[ -d "${source_dir}/include" ]] && cp -r "${source_dir}/include" "${staging_dir}/"
         [[ -f "${source_dir}/README.md" ]] && cp "${source_dir}/README.md" "${staging_dir}/"
         [[ -f "${source_dir}/LICENSE" ]] && cp "${source_dir}/LICENSE" "${staging_dir}/"
+        [[ -f "${source_dir}/hooks.json.template" ]] && cp "${source_dir}/hooks.json.template" "${staging_dir}/"
 
         chmod +x "${staging_dir}/scripts/"*.sh 2>/dev/null || true
         [[ -f "${staging_dir}/install.sh" ]] && chmod +x "${staging_dir}/install.sh" 2>/dev/null || true
@@ -365,7 +370,7 @@ install_includes() {
             local current_real src_real
             current_real="$(cd "$(dirname "${target_dir}")" 2>/dev/null && cd "$current_link" 2>/dev/null && pwd -P || echo "$current_link")"
             src_real="$(cd "$source_inc_dir" 2>/dev/null && pwd -P || echo "$source_inc_dir")"
-            if [[ "$current_real" == "$src_real" ]]; then
+            if [[ "$current_real" == "$src_real" && -e "${target_dir}" ]]; then
                 echo -e "${GREEN}✔ Symlink already up to date: ${target_dir} -> ${source_inc_dir}${NC}"
                 return 0
             fi

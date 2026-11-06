@@ -13,6 +13,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(os.environ.get("MQL_PLUGIN_ROOT", Path(__file__).resolve().parent.parent))
 INSTALL_SCRIPT = PLUGIN_ROOT / "install.sh"
+SYNC_SCRIPT = PLUGIN_ROOT / "scripts" / "sync-includes.sh"
 SOURCE_INCLUDE_DIR = PLUGIN_ROOT / "include" / "MqlDeveloper"
 
 
@@ -157,6 +158,241 @@ class TestSync(unittest.TestCase):
         self.assertEqual(result_4.returncode, 0, f"Expected success with --force:\n{result_4.stderr}")
         self.assertTrue(collision_file.is_symlink() or collision_file.is_dir())
 
+        # Sub-case 5: scripts/sync-includes.sh collisions
+        res_sync_coll = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_dir_2)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_sync_coll.returncode, 1, "Expected exit code 1 for sync-includes directory collision")
+        self.assertIn("collision", res_sync_coll.stderr.lower())
+
+        res_sync_force = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--force", "--dest", str(dest_dir_2)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_sync_force.returncode, 0, f"Expected force success for sync-includes:\n{res_sync_force.stderr}")
+
+    def test_scenario_SYNC_STANDALONE(self):
+        """[SYNC-STANDALONE] scripts/sync-includes.sh auto-detects MT4 / workspace paths in hierarchical order."""
+        # 1. Positional argument $1
+        dest_pos = self.consumer_workspace / "pos-arg" / "Include"
+        res_pos = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), str(dest_pos)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_pos.returncode, 0, f"Positional invocation failed: {res_pos.stderr}")
+        self.assertIn("source:", res_pos.stdout.lower())
+        self.assertIn("destination:", res_pos.stdout.lower())
+        self.assertIn("resolution method:", res_pos.stdout.lower())
+        self.assertIn("cli argument", res_pos.stdout.lower())
+        self.assertTrue((dest_pos / "MqlDeveloper").is_symlink())
+        self.assertEqual((dest_pos / "MqlDeveloper").resolve(), SOURCE_INCLUDE_DIR.resolve())
+
+        # 2. --dest flag
+        dest_flag = self.consumer_workspace / "dest-flag" / "Include"
+        res_flag = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_flag)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_flag.returncode, 0, f"--dest invocation failed: {res_flag.stderr}")
+        self.assertIn("cli argument", res_flag.stdout.lower())
+        self.assertTrue((dest_flag / "MqlDeveloper").is_symlink())
+
+        # 3. Environment variable: MT4_INCLUDE_PATH
+        dest_env_inc = self.consumer_workspace / "env-inc" / "Include"
+        dest_env_inc.mkdir(parents=True, exist_ok=True)
+        env_inc = os.environ.copy()
+        env_inc["MT4_INCLUDE_PATH"] = str(dest_env_inc)
+        res_env_inc = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env_inc,
+        )
+        self.assertEqual(res_env_inc.returncode, 0, f"MT4_INCLUDE_PATH invocation failed: {res_env_inc.stderr}")
+        self.assertIn("mt4_include_path", res_env_inc.stdout.lower())
+        self.assertTrue((dest_env_inc / "MqlDeveloper").is_symlink())
+
+        # 4. Environment variable: MT4_DATA_DIR
+        dest_data_dir = self.consumer_workspace / "terminal-data"
+        dest_data_dir.mkdir(parents=True, exist_ok=True)
+        env_data = os.environ.copy()
+        env_data.pop("MT4_INCLUDE_PATH", None)
+        env_data["MT4_DATA_DIR"] = str(dest_data_dir)
+        res_data = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env_data,
+        )
+        self.assertEqual(res_data.returncode, 0, f"MT4_DATA_DIR invocation failed: {res_data.stderr}")
+        self.assertIn("mt4_data_dir", res_data.stdout.lower())
+        self.assertTrue((dest_data_dir / "MQL4" / "Include" / "MqlDeveloper").is_symlink())
+
+        # 5. Environment variable: WORKSPACE_INCLUDE_DIR
+        dest_ws_inc = self.consumer_workspace / "workspace-env" / "Include"
+        dest_ws_inc.mkdir(parents=True, exist_ok=True)
+        env_ws = os.environ.copy()
+        env_ws.pop("MT4_INCLUDE_PATH", None)
+        env_ws.pop("MT4_DATA_DIR", None)
+        env_ws["WORKSPACE_INCLUDE_DIR"] = str(dest_ws_inc)
+        res_ws = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env_ws,
+        )
+        self.assertEqual(res_ws.returncode, 0, f"WORKSPACE_INCLUDE_DIR invocation failed: {res_ws.stderr}")
+        self.assertIn("workspace_include_dir", res_ws.stdout.lower())
+        self.assertTrue((dest_ws_inc / "MqlDeveloper").is_symlink())
+
+        # 6. Windows/WSL MetaTrader AppData path (probed via mock search dir)
+        dest_appdata = self.consumer_workspace / "mock-appdata" / "Terminal" / "ABCDEF" / "MQL4" / "Include"
+        dest_appdata.mkdir(parents=True, exist_ok=True)
+        env_appdata = os.environ.copy()
+        env_appdata.pop("MT4_INCLUDE_PATH", None)
+        env_appdata.pop("MT4_DATA_DIR", None)
+        env_appdata.pop("WORKSPACE_INCLUDE_DIR", None)
+        env_appdata["MT4_APPDATA_SEARCH_DIR"] = str(dest_appdata)
+        res_appdata = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env_appdata,
+        )
+        self.assertEqual(res_appdata.returncode, 0, f"AppData invocation failed: {res_appdata.stderr}")
+        self.assertIn("appdata", res_appdata.stdout.lower())
+        self.assertTrue((dest_appdata / "MqlDeveloper").is_symlink())
+
+        # 7. Workspace shared/Include
+        dest_shared_parent = self.consumer_workspace / "shared-ws"
+        dest_shared = dest_shared_parent / "shared" / "Include"
+        dest_shared.mkdir(parents=True, exist_ok=True)
+        env_shared = os.environ.copy()
+        env_shared.pop("MT4_INCLUDE_PATH", None)
+        env_shared.pop("MT4_DATA_DIR", None)
+        env_shared.pop("WORKSPACE_INCLUDE_DIR", None)
+        env_shared.pop("MT4_APPDATA_SEARCH_DIR", None)
+        env_shared["MT4_SKIP_WSL_SEARCH"] = "true"
+        res_shared = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            cwd=str(dest_shared_parent),
+            env=env_shared,
+        )
+        self.assertEqual(res_shared.returncode, 0, f"shared/Include invocation failed: {res_shared.stderr}")
+        self.assertIn("shared/include", res_shared.stdout.lower())
+        self.assertTrue((dest_shared / "MqlDeveloper").is_symlink())
+
+        # 8. Priority ordering: CLI arg beats MT4_INCLUDE_PATH, MT4_INCLUDE_PATH beats MT4_DATA_DIR
+        env_prio = os.environ.copy()
+        env_prio["MT4_INCLUDE_PATH"] = str(dest_env_inc)
+        env_prio["MT4_DATA_DIR"] = str(dest_data_dir)
+        res_prio_cli = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_flag)],
+            capture_output=True,
+            text=True,
+            env=env_prio,
+        )
+        self.assertEqual(res_prio_cli.returncode, 0)
+        self.assertIn("cli argument", res_prio_cli.stdout.lower())
+
+        res_prio_inc = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env_prio,
+        )
+        self.assertEqual(res_prio_inc.returncode, 0)
+        self.assertIn("mt4_include_path", res_prio_inc.stdout.lower())
+
+        # 9. No candidate detected -> abort with exit code 1
+        empty_dir = self.consumer_workspace / "empty-ws"
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        env_empty = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", ""),
+            "MQL_PLUGIN_ROOT": str(PLUGIN_ROOT),
+            "MT4_SKIP_WSL_SEARCH": "true",
+        }
+        res_empty = subprocess.run(
+            ["bash", str(SYNC_SCRIPT)],
+            capture_output=True,
+            text=True,
+            cwd=str(empty_dir),
+            env=env_empty,
+        )
+        self.assertEqual(res_empty.returncode, 1, f"Expected exit code 1 when no target detected: {res_empty.stdout}")
+        self.assertIn("unable to auto-detect", res_empty.stderr.lower())
+
+    def test_scenario_EDGE_SYNC_IDEMPOTENT(self):
+        """[EDGE-SYNC-IDEMPOTENT] Idempotent re-synchronization and broken symlink healing."""
+        dest_dir = self.consumer_workspace / "idempotent-test" / "Include"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. First run creates symlink
+        res_1 = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_dir)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_1.returncode, 0, f"Initial sync failed: {res_1.stderr}")
+        target_link = dest_dir / "MqlDeveloper"
+        self.assertTrue(target_link.is_symlink())
+        self.assertEqual(target_link.resolve(), SOURCE_INCLUDE_DIR.resolve())
+
+        # 2. Re-execution reports no-op and exits 0
+        res_2 = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_dir)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_2.returncode, 0, f"Idempotent re-sync failed: {res_2.stderr}")
+        self.assertIn("already up to date", res_2.stdout.lower())
+        self.assertTrue(target_link.is_symlink())
+        self.assertEqual(target_link.resolve(), SOURCE_INCLUDE_DIR.resolve())
+
+        # 3. Broken symlink healing in scripts/sync-includes.sh
+        target_link.unlink()
+        target_link.symlink_to(Path("/nonexistent/relocated/path/MqlDeveloper"))
+        self.assertTrue(target_link.is_symlink())
+        self.assertFalse(target_link.exists())  # Broken symlink
+
+        res_heal = subprocess.run(
+            ["bash", str(SYNC_SCRIPT), "--dest", str(dest_dir)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_heal.returncode, 0, f"Broken symlink healing failed: {res_heal.stderr}")
+        self.assertTrue(target_link.is_symlink())
+        self.assertTrue(target_link.exists())
+        self.assertEqual(target_link.resolve(), SOURCE_INCLUDE_DIR.resolve())
+        self.assertIn("healed", res_heal.stdout.lower())
+
+        # 4. Broken symlink healing in install.sh --link-includes
+        dest_dir_install = self.consumer_workspace / "install-heal" / "Include"
+        dest_dir_install.mkdir(parents=True, exist_ok=True)
+        target_link_install = dest_dir_install / "MqlDeveloper"
+        target_link_install.symlink_to(Path("/nonexistent/relocated/path/MqlDeveloper"))
+        self.assertTrue(target_link_install.is_symlink())
+        self.assertFalse(target_link_install.exists())
+
+        res_heal_install = subprocess.run(
+            ["bash", str(INSTALL_SCRIPT), "--link-includes", str(dest_dir_install)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_heal_install.returncode, 0, f"install.sh broken link healing failed: {res_heal_install.stderr}")
+        self.assertTrue(target_link_install.is_symlink())
+        self.assertTrue(target_link_install.exists())
+        self.assertEqual(target_link_install.resolve(), SOURCE_INCLUDE_DIR.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
+
