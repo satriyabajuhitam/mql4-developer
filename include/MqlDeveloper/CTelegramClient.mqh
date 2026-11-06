@@ -195,26 +195,38 @@ protected:
 public:
     //+------------------------------------------------------------------+
     //| ParseResponse: DOM response parser using JAson.mqh               |
-    //| Validates json["ok"].ToBool() and extracts message_id integer    |
+    //| [ERR-TG-JSON-PARSE]: Handles malformed/non-JSON content safely.  |
+    //| [ERR-TG-HTTP-FAIL]: Parses Telegram error description and code.  |
     //+------------------------------------------------------------------+
     virtual bool ParseResponse(const string response_str)
     {
         CJAVal json;
         if(!json.Deserialize(response_str))
         {
-            m_lastErrorCode = ERR_INVALID_FUNCTION_PARAMVALUE;
-            m_lastErrorDescription = "Failed to parse JSON response: " + StringSubstr(response_str, 0, 100);
-            Print("CTelegramClient Error: [ERR-TG-JSON-PARSE] ", m_lastErrorDescription);
+            json.Clear();
+            if(m_lastErrorCode == 0)
+                m_lastErrorCode = (m_lastHttpStatus != 0 && m_lastHttpStatus != 200) ? m_lastHttpStatus : ERR_INVALID_FUNCTION_PARAMVALUE;
+            string preview = StringSubstr(response_str, 0, 100);
+            m_lastErrorDescription = "Failed to parse JSON response: " + preview;
+            Print("CTelegramClient Error: [ERR-TG-JSON-PARSE] Malformed JSON response body: ", preview);
             return false;
         }
 
         if(!json["ok"].ToBool())
         {
             if(json.HasKey("error_code"))
-                m_lastErrorCode = json["error_code"].ToInt();
+                m_lastErrorCode = (int)json["error_code"].ToInt();
+            else if(m_lastHttpStatus != 0 && m_lastHttpStatus != 200)
+                m_lastErrorCode = m_lastHttpStatus;
+
             if(json.HasKey("description"))
                 m_lastErrorDescription = json["description"].ToStr();
-            Print("CTelegramClient Error: Telegram API returned error: ", m_lastErrorDescription, " (code: ", m_lastErrorCode, ")");
+            else
+                m_lastErrorDescription = "Telegram API error";
+
+            Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] Telegram API returned HTTP status ", m_lastHttpStatus, 
+                  " (code: ", m_lastErrorCode, ", description: '", m_lastErrorDescription, "')");
+            json.Clear();
             return false;
         }
 
@@ -226,12 +238,13 @@ public:
         {
             m_last_message_id = (int)json["message_id"].ToInt();
         }
-        else
+        else if(json.HasKey("result"))
         {
-            m_last_message_id = (int)json["result"]["message_id"].ToInt();
+            m_last_message_id = (int)json["result"].ToInt();
         }
         m_lastMessageId = m_last_message_id;
 
+        json.Clear();
         return true;
     }
 
@@ -239,6 +252,8 @@ public:
     //| SendMessage: Primary Public API Dispatch Seam                    |
     //| [TG-SEND-SUCCESS]: Executes POST WebRequest, parses response DOM |
     //| validating json["ok"].ToBool(), extracts message_id integer.     |
+    //| [ERR-TG-HTTP-FAIL]: Captures terminal and HTTP errors via        |
+    //| GetLastError(), parses error description, logs diagnostics.      |
     //| [EDGE-TG-PARSE-MODE]: Supports optional parse_mode serialization.|
     //+------------------------------------------------------------------+
     virtual bool SendMessage(const string text, const string parse_mode = "")
@@ -264,9 +279,14 @@ public:
         m_lastHttpStatus = ExecuteWebRequest("POST", url, headers, m_timeoutMs, postData, resultData, resultHeaders);
         if(m_lastHttpStatus == -1)
         {
-            m_lastErrorCode = GetLastError();
+            const int sysErr = GetLastError();
+            if(sysErr != 0)
+                m_lastErrorCode = sysErr;
+            else if(m_lastErrorCode == 0)
+                m_lastErrorCode = 4060; // ERR_FUNCTION_NOT_ALLOWED fallback
+
             m_lastErrorDescription = "WebRequest failed with terminal error " + IntegerToString(m_lastErrorCode);
-            Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] ", m_lastErrorDescription);
+            Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] ", m_lastErrorDescription, " (HTTP status: -1)");
             return false;
         }
 
@@ -276,7 +296,20 @@ public:
             response_str = CharArrayToString(resultData, 0, WHOLE_ARRAY, CP_UTF8);
         }
 
+        // Defensive check: non-200 HTTP status with empty response body
+        if((m_lastHttpStatus < 200 || m_lastHttpStatus >= 300) && StringLen(response_str) == 0)
+        {
+            const int sysErr = GetLastError();
+            m_lastErrorCode = (sysErr != 0) ? sysErr : m_lastHttpStatus;
+            m_lastErrorDescription = "HTTP server error: status " + IntegerToString(m_lastHttpStatus);
+            Print("CTelegramClient Error: [ERR-TG-HTTP-FAIL] WebRequest failed with HTTP status ", m_lastHttpStatus, " (code: ", m_lastErrorCode, ")");
+            return false;
+        }
+
         if(!ParseResponse(response_str))
+            return false;
+
+        if(m_lastHttpStatus < 200 || m_lastHttpStatus >= 300)
             return false;
 
         return true;

@@ -167,6 +167,61 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must conditionally include parse_mode only when non-empty",
         )
 
+    def test_scenario_ERR_TG_HTTP_FAIL_handling_webrequest_terminal_and_http_errors(self):
+        """[ERR-TG-HTTP-FAIL] SendMessage captures terminal errors, HTTP failure codes, and parses JSON descriptions."""
+        # Must check terminal error code via GetLastError
+        self.assertRegex(
+            self.content,
+            r"GetLastError\s*\(\s*\)",
+            "CTelegramClient must capture system/terminal error via GetLastError()",
+        )
+
+        # Must log [ERR-TG-HTTP-FAIL] tag
+        self.assertIn("[ERR-TG-HTTP-FAIL]", self.content)
+
+        # Must inspect ok status and parse description
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"ok\"\s*\]\.ToBool\s*\(\s*\)",
+            "Must check json[\"ok\"].ToBool()",
+        )
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"description\"\s*\]\.ToStr\s*\(\s*\)",
+            "Must parse Telegram error description string via JAson",
+        )
+        self.assertRegex(
+            self.content,
+            r"\[\s*\"error_code\"\s*\]\.ToInt\s*\(\s*\)",
+            "Must parse Telegram error_code integer via JAson",
+        )
+
+    def test_scenario_ERR_TG_JSON_PARSE_malformed_json_handling_and_snippet_preview(self):
+        """[ERR-TG-JSON-PARSE] ParseResponse intercepts Deserialize failure, logs preview snippet, and cleans DOM."""
+        self.assertIn("ParseResponse", self.content)
+        self.assertIn("[ERR-TG-JSON-PARSE]", self.content)
+
+        # Must check Deserialize return value
+        self.assertRegex(
+            self.content,
+            r"!\s*\w+\.Deserialize\s*\(\s*response[_\w]*\s*\)",
+            "ParseResponse must detect Deserialize failure",
+        )
+
+        # Must create preview snippet using StringSubstr
+        self.assertRegex(
+            self.content,
+            r"StringSubstr\s*\(\s*response[_\w]*\s*,\s*0\s*,\s*\d+\s*\)",
+            "Must extract preview snippet using StringSubstr",
+        )
+
+        # Must safely clean up DOM structures without memory leaks
+        self.assertRegex(
+            self.content,
+            r"\.Clear\s*\(\s*\)",
+            "Must release DOM structures via Clear() to satisfy Memory Safety Invariant",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

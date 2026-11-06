@@ -127,6 +127,7 @@ private:
     string m_capturedUrl;
     string m_capturedHeaders;
     string m_capturedPayload;
+    int    m_mockTerminalError;
 
 public:
     CMockTelegramClient(void)
@@ -136,7 +137,8 @@ public:
           m_capturedMethod(""),
           m_capturedUrl(""),
           m_capturedHeaders(""),
-          m_capturedPayload("")
+          m_capturedPayload(""),
+          m_mockTerminalError(0)
     {
     }
 
@@ -147,7 +149,8 @@ public:
           m_capturedMethod(""),
           m_capturedUrl(""),
           m_capturedHeaders(""),
-          m_capturedPayload("")
+          m_capturedPayload(""),
+          m_mockTerminalError(0)
     {
     }
 
@@ -155,6 +158,14 @@ public:
     {
         m_mockHttpStatus = httpStatus;
         m_mockResponseBody = responseBody;
+        m_mockTerminalError = 0;
+    }
+
+    void SetMockTerminalError(const int terminalError)
+    {
+        m_mockHttpStatus = -1;
+        m_mockTerminalError = terminalError;
+        m_mockResponseBody = "";
     }
 
     string GetCapturedMethod(void) const   { return m_capturedMethod; }
@@ -178,6 +189,13 @@ protected:
             m_capturedPayload = CharArrayToString(postData, 0, WHOLE_ARRAY, CP_UTF8);
         else
             m_capturedPayload = "";
+
+        if(m_mockHttpStatus == -1)
+        {
+            if(m_mockTerminalError > 0)
+                m_lastErrorCode = m_mockTerminalError;
+            return -1;
+        }
 
         resultHeaders = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
         StringToCharSafe(m_mockResponseBody, resultData);
@@ -324,6 +342,248 @@ bool TestParseModeFormattingAndEscaping()
     return true;
 }
 
+bool TestHttpFailureAndTerminalErrorRecovery()
+{
+    // [ERR-TG-HTTP-FAIL]: Given an HTTP failure status (401, 404, 500) or terminal error 4060,
+    // when SendMessage runs, then CTelegramClient captures the error code via GetLastError(),
+    // parses any JSON description message if returned, logs actionable diagnostics,
+    // and returns false without leaking memory.
+
+    string token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+    string chatId = "-100123456789";
+
+    // Subcase 1: Terminal network error (4060 ERR_FUNCTION_NOT_ALLOWED unwhitelisted URL)
+    {
+        CMockTelegramClient client(token, chatId);
+        client.SetMockTerminalError(4060);
+
+        bool result = client.SendMessage("Test terminal error");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] SendMessage returned true on terminal error 4060");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != -1)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected HTTP status -1, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 4060)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected error code 4060, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        if(StringFind(client.GetLastErrorDescription(), "4060") < 0)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Error description missing '4060': ", client.GetLastErrorDescription());
+            return false;
+        }
+    }
+
+    // Subcase 2: HTTP 401 Unauthorized with Telegram error JSON
+    {
+        CMockTelegramClient client(token, chatId);
+        string resp401 = "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}";
+        client.SetMockResponse(401, resp401);
+
+        bool result = client.SendMessage("Test 401 error");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] SendMessage returned true on HTTP 401");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 401)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected HTTP status 401, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 401)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected error code 401, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        if(client.GetLastErrorDescription() != "Unauthorized")
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected description 'Unauthorized', got: '", client.GetLastErrorDescription(), "'");
+            return false;
+        }
+    }
+
+    // Subcase 3: HTTP 404 Not Found with Telegram error JSON
+    {
+        CMockTelegramClient client(token, chatId);
+        string resp404 = "{\"ok\":false,\"error_code\":404,\"description\":\"Not Found\"}";
+        client.SetMockResponse(404, resp404);
+
+        bool result = client.SendMessage("Test 404 error");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] SendMessage returned true on HTTP 404");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 404)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected HTTP status 404, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 404)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected error code 404, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        if(client.GetLastErrorDescription() != "Not Found")
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected description 'Not Found', got: '", client.GetLastErrorDescription(), "'");
+            return false;
+        }
+    }
+
+    // Subcase 4: HTTP 500 Internal Server Error with Telegram error JSON
+    {
+        CMockTelegramClient client(token, chatId);
+        string resp500 = "{\"ok\":false,\"error_code\":500,\"description\":\"Internal Server Error\"}";
+        client.SetMockResponse(500, resp500);
+
+        bool result = client.SendMessage("Test 500 error");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] SendMessage returned true on HTTP 500");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 500)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected HTTP status 500, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 500)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected error code 500, got: ", client.GetLastErrorCode());
+            return false;
+        }
+
+        if(client.GetLastErrorDescription() != "Internal Server Error")
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected description 'Internal Server Error', got: '", client.GetLastErrorDescription(), "'");
+            return false;
+        }
+    }
+
+    // Subcase 5: HTTP 500 with empty response body
+    {
+        CMockTelegramClient client(token, chatId);
+        client.SetMockResponse(500, "");
+
+        bool result = client.SendMessage("Test 500 empty body");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] SendMessage returned true on HTTP 500 empty body");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 500)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected HTTP status 500, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        if(client.GetLastErrorCode() != 500)
+        {
+            Print("FAILED: [ERR-TG-HTTP-FAIL] Expected error code 500, got: ", client.GetLastErrorCode());
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool TestMalformedJsonResponseRecovery()
+{
+    // [ERR-TG-JSON-PARSE]: Given non-JSON response content (e.g. HTML 502 Bad Gateway),
+    // when CJAVal::Deserialize returns false, then CTelegramClient intercepts the failure,
+    // logs a snippet preview to the terminal journal, cleans up DOM memory safely, and returns false.
+
+    string token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+    string chatId = "-100123456789";
+
+    // Subcase 1: HTML 502 Bad Gateway response from proxy/gateway
+    {
+        CMockTelegramClient client(token, chatId);
+        string html502 = "<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>cloudflare</center></body></html>";
+        client.SetMockResponse(502, html502);
+
+        bool result = client.SendMessage("Test 502 HTML");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] SendMessage returned true on HTML 502 Bad Gateway");
+            return false;
+        }
+
+        if(client.GetLastHttpStatus() != 502)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] Expected HTTP status 502, got: ", client.GetLastHttpStatus());
+            return false;
+        }
+
+        // Preview snippet must contain snippet from response body
+        if(StringFind(client.GetLastErrorDescription(), "502 Bad Gateway") < 0)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] Expected preview of '502 Bad Gateway' in: ", client.GetLastErrorDescription());
+            return false;
+        }
+    }
+
+    // Subcase 2: Truncated JSON stream
+    {
+        CMockTelegramClient client(token, chatId);
+        string truncated = "{\"ok\":true,\"result\":{\"message_id\":";
+        client.SetMockResponse(200, truncated);
+
+        bool result = client.SendMessage("Test truncated JSON");
+        if(result)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] SendMessage returned true on truncated JSON");
+            return false;
+        }
+
+        if(StringFind(client.GetLastErrorDescription(), "Failed to parse JSON response") < 0)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] Expected 'Failed to parse JSON response' in: ", client.GetLastErrorDescription());
+            return false;
+        }
+    }
+
+    // Subcase 3: Direct ParseResponse seam validation with HTML body
+    {
+        CTelegramClient directClient;
+        string invalidHtml = "<html><body>Service Unavailable</body></html>";
+        bool parseRes = directClient.ParseResponse(invalidHtml);
+        if(parseRes)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] ParseResponse returned true on invalid HTML");
+            return false;
+        }
+
+        if(StringFind(directClient.GetLastErrorDescription(), "Service Unavailable") < 0)
+        {
+            Print("FAILED: [ERR-TG-JSON-PARSE] Direct ParseResponse missing snippet preview in: ", directClient.GetLastErrorDescription());
+            return false;
+        }
+    }
+
+    return true;
+}
+
 int OnInit()
 {
     Print("Running CTelegramClient Unit Tests...");
@@ -338,6 +598,12 @@ int OnInit()
         return(INIT_FAILED);
 
     if(!TestParseModeFormattingAndEscaping())
+        return(INIT_FAILED);
+
+    if(!TestHttpFailureAndTerminalErrorRecovery())
+        return(INIT_FAILED);
+
+    if(!TestMalformedJsonResponseRecovery())
         return(INIT_FAILED);
         
     Print("All CTelegramClient Unit Tests Passed.");
