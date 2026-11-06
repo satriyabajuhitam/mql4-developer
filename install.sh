@@ -16,6 +16,8 @@ PROJECT_PATH="."
 DRY_RUN="false"
 FORCE="false"
 TEST_COLLISION="false"
+LINK_INCLUDES="false"
+LINK_INCLUDES_DEST=""
 
 print_header() {
     echo -e "${BLUE}${BOLD}=================================================================${NC}"
@@ -33,6 +35,7 @@ Options:
   --symlink, -s         Link source directory (default)
   --copy, -c            Copy plugin directory and assets physically
   --source <dir>        Override source directory containing plugin.json
+  --link-includes <dir> Link or copy include/MqlDeveloper/ headers to target Include directory
   --force, -f           Overwrite existing target directory if collision detected
   --dry-run             Validate manifest and parameters without modifying filesystem
   --test-collision      Run destination collision and permission pre-flight test suite
@@ -336,6 +339,71 @@ install_plugin() {
     fi
 }
 
+install_includes() {
+    local source_inc_dir="$1"
+    local target_dir="$2"
+    local target_parent="$3"
+    local mode="$4"
+    local dry_run="$5"
+    local force="$6"
+
+    if [[ "$dry_run" == "true" ]]; then
+        echo -e "${YELLOW}Dry run mode active: No filesystem modifications performed.${NC}"
+        echo -e "  Source: ${source_inc_dir}"
+        echo -e "  Target: ${target_dir}"
+        echo -e "  Mode:   ${mode}"
+        echo -e "${GREEN}✔ Include synchronization parameters verified successfully.${NC}"
+        return 0
+    fi
+
+    mkdir -p "${target_parent}"
+
+    if [[ "$mode" == "symlink" ]]; then
+        if [[ -L "${target_dir}" ]]; then
+            local current_link
+            current_link="$(readlink "${target_dir}")"
+            local current_real src_real
+            current_real="$(cd "$(dirname "${target_dir}")" 2>/dev/null && cd "$current_link" 2>/dev/null && pwd -P || echo "$current_link")"
+            src_real="$(cd "$source_inc_dir" 2>/dev/null && pwd -P || echo "$source_inc_dir")"
+            if [[ "$current_real" == "$src_real" ]]; then
+                echo -e "${GREEN}✔ Symlink already up to date: ${target_dir} -> ${source_inc_dir}${NC}"
+                return 0
+            fi
+        fi
+
+        if [[ -e "${target_dir}" || -L "${target_dir}" ]]; then
+            rm -rf "${target_dir}"
+        fi
+
+        ln -sfn "${source_inc_dir}" "${target_dir}"
+        echo -e "${GREEN}✔ Successfully symlinked MqlDeveloper includes to ${target_dir}${NC}"
+    else
+        local staging_dir
+        staging_dir="$(mktemp -d "${target_parent}/.MqlDeveloper.staging.XXXXXX")"
+        trap 'rm -rf "${staging_dir}"' ERR INT TERM HUP
+
+        cp -r "${source_inc_dir}/." "${staging_dir}/"
+
+        if [[ -e "${target_dir}" || -L "${target_dir}" ]]; then
+            rm -rf "${target_dir}"
+        fi
+
+        mv "${staging_dir}" "${target_dir}"
+        trap - ERR INT TERM HUP
+        echo -e "${GREEN}✔ Successfully copied MqlDeveloper includes to ${target_dir}${NC}"
+    fi
+
+    local deployed_mqh
+    for deployed_mqh in "${target_dir}"/*.mqh; do
+        if [[ -f "$deployed_mqh" ]]; then
+            if ! grep -q "#property strict" "$deployed_mqh"; then
+                echo -e "${RED}Error: Deployed header missing #property strict: ${deployed_mqh}${NC}" >&2
+                return 1
+            fi
+        fi
+    done
+}
+
 run_collision_tests() {
     local source_dir="$1"
     echo -e "${BLUE}${BOLD}Running Destination Collision and Permission Pre-flight Test Suite...${NC}"
@@ -564,6 +632,15 @@ main() {
                 FORCE="true"
                 shift
                 ;;
+            --link-includes)
+                LINK_INCLUDES="true"
+                LINK_INCLUDES_DEST="${2:-}"
+                if [[ -z "$LINK_INCLUDES_DEST" || "$LINK_INCLUDES_DEST" == --* ]]; then
+                    echo -e "${RED}Error: --link-includes requires a directory path.${NC}" >&2
+                    exit 1
+                fi
+                shift 2
+                ;;
             --dry-run)
                 DRY_RUN="true"
                 shift
@@ -584,6 +661,42 @@ main() {
 
     if [[ "$TEST_COLLISION" == "true" ]]; then
         run_collision_tests "$SOURCE_DIR"
+        exit 0
+    fi
+
+    if [[ "$LINK_INCLUDES" == "true" ]]; then
+        local source_inc_dir="${SOURCE_DIR}/include/MqlDeveloper"
+        if [[ ! -d "$source_inc_dir" ]]; then
+            echo -e "${RED}Error: Source include directory does not exist: ${source_inc_dir}${NC}" >&2
+            exit 1
+        fi
+
+        local mqh_count
+        mqh_count="$(find "$source_inc_dir" -maxdepth 1 -name "*.mqh" | wc -l)"
+        if [[ "$mqh_count" -eq 0 ]]; then
+            echo -e "${RED}Error: Source include directory contains no .mqh header files: ${source_inc_dir}${NC}" >&2
+            exit 1
+        fi
+
+        local dest="${LINK_INCLUDES_DEST%/}"
+        while [[ "$dest" == */ && "$dest" != "/" ]]; do
+            dest="${dest%/}"
+        done
+
+        local target_parent
+        local target_dir
+
+        if [[ "$(basename "$dest")" == "MqlDeveloper" ]]; then
+            target_dir="$dest"
+            target_parent="$(dirname "$dest")"
+        else
+            target_parent="$dest"
+            target_dir="${dest}/MqlDeveloper"
+        fi
+
+        validate_destination "$source_inc_dir" "$target_parent" "$target_dir" "$MODE" "$FORCE"
+
+        install_includes "$source_inc_dir" "$target_dir" "$target_parent" "$MODE" "$DRY_RUN" "$FORCE"
         exit 0
     fi
 
