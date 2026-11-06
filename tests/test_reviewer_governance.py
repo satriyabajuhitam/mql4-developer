@@ -4,6 +4,7 @@ Automated tests for Reviewer Subagent Orchestration & Lifecycle Automation:
 - [REV-HOOK-TEMPLATE]: Canonical hooks.json.template triggering headless compilation verification on modified MQL files during Stop lifecycle event
 - [EDGE-HOOK-DIFF-FILTER]: Dynamic git diff filtering strictly to modified MQL files (*.mq4, *.mqh)
 - [ERR-HOOK-COMPILE-FAIL]: Hook halting on compiler error and emitting file path, line number, and exit code 1
+- [ERR-HOOK-HARNESS-MISSING]: Hook aborting when compiler verification harness is missing or non-executable
 """
 
 import json
@@ -432,6 +433,174 @@ class TestReviewerGovernance(unittest.TestCase):
             self.assertTrue(invocations_spaces_log.exists(), "Compiler must be invoked for file with spaces")
             spaces_log_text = invocations_spaces_log.read_text(encoding="utf-8")
             self.assertIn("My Scalper (v2.0).mq4", spaces_log_text, "Expected file with spaces to be passed to compiler")
+
+    def test_scenario_ERR_HOOK_HARNESS_MISSING(self) -> None:
+        """[ERR-HOOK-HARNESS-MISSING] Hook aborting when compiler verification harness is missing or non-executable."""
+        self.assertTrue(HOOK_TEMPLATE.is_file(), f"Expected hooks.json.template to exist at {HOOK_TEMPLATE}")
+        template_text = HOOK_TEMPLATE.read_text(encoding="utf-8")
+        data = json.loads(template_text)
+
+        stop_hooks: list[dict[str, object]] = []
+        if "Stop" in data and isinstance(data["Stop"], list):
+            stop_hooks = data["Stop"]
+        else:
+            for k, v in data.items():
+                if isinstance(v, dict) and "Stop" in v and isinstance(v["Stop"], list):
+                    stop_hooks.extend(v["Stop"])
+
+        self.assertGreater(len(stop_hooks), 0, "hooks.json.template must define at least one Stop hook")
+
+        hook_cmd: str | None = None
+        for hook in stop_hooks:
+            cmd = str(hook.get("command", ""))
+            if "verify-mql.sh" in cmd:
+                hook_cmd = cmd
+                break
+
+        self.assertIsNotNone(hook_cmd, "Stop hook must invoke scripts/verify-mql.sh")
+        assert hook_cmd is not None
+
+        # Verify static command contract has preflight check and remediation instructions
+        self.assertIn("./scripts/verify-mql.sh", hook_cmd)
+        self.assertTrue(
+            "-x" in hook_cmd or "-f" in hook_cmd,
+            "Hook command must check harness existence or executable permission",
+        )
+        self.assertIn("chmod +x", hook_cmd, "Hook command must include chmod +x remediation advice")
+        self.assertIn("./install.sh", hook_cmd, "Hook command must include ./install.sh remediation advice")
+        self.assertIn(">&2", hook_cmd, "Hook command must redirect diagnostic remediation advice to stderr")
+        self.assertIn("exit 1", hook_cmd, "Hook command must exit with code 1 on missing harness")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work_dir = Path(temp_dir)
+
+            # Initialize git repository
+            subprocess.run(["git", "init"], cwd=work_dir, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "TestUser"], cwd=work_dir, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work_dir, check=True)
+
+            # Initial commit with baseline file
+            (work_dir / "README.md").write_text("# Initial\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True)
+
+            # ---------------------------------------------------------
+            # Sub-test 1: Missing ./scripts/verify-mql.sh with modified MQL file
+            # ---------------------------------------------------------
+            test_mq4 = work_dir / "SignalTrader.mq4"
+            test_mq4.write_text("#property strict\nint OnInit() { return 0; }\n", encoding="utf-8")
+
+            res_missing = subprocess.run(
+                ["bash", "-c", hook_cmd],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_missing.returncode, 1, "Hook must exit with code 1 when harness is missing")
+            self.assertIn(
+                "./scripts/verify-mql.sh",
+                res_missing.stderr,
+                "Diagnostic stderr must mention ./scripts/verify-mql.sh",
+            )
+            self.assertIn(
+                "chmod +x",
+                res_missing.stderr,
+                "Diagnostic stderr must include chmod +x advice",
+            )
+            self.assertIn(
+                "./install.sh",
+                res_missing.stderr,
+                "Diagnostic stderr must include ./install.sh advice",
+            )
+
+            # ---------------------------------------------------------
+            # Sub-test 2: Non-executable ./scripts/verify-mql.sh with modified MQL file
+            # ---------------------------------------------------------
+            scripts_dir = work_dir / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            installed_verify = scripts_dir / "verify-mql.sh"
+            shutil.copy2(VERIFY_SCRIPT, installed_verify)
+            installed_verify.chmod(0o644)  # non-executable
+
+            res_noexec = subprocess.run(
+                ["bash", "-c", hook_cmd],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_noexec.returncode, 1, "Hook must exit with code 1 when harness lacks executable permissions")
+            self.assertIn(
+                "./scripts/verify-mql.sh",
+                res_noexec.stderr,
+                "Diagnostic stderr must mention ./scripts/verify-mql.sh",
+            )
+            self.assertIn(
+                "chmod +x",
+                res_noexec.stderr,
+                "Diagnostic stderr must include chmod +x advice",
+            )
+            self.assertIn(
+                "./install.sh",
+                res_noexec.stderr,
+                "Diagnostic stderr must include ./install.sh advice",
+            )
+
+            # ---------------------------------------------------------
+            # Sub-test 3: Missing ./scripts/verify-mql.sh but ZERO MQL files modified
+            # ---------------------------------------------------------
+            installed_verify.unlink()  # remove harness again
+            test_mq4.unlink()          # remove MQL file
+            (work_dir / "notes.txt").write_text("updated documentation\n", encoding="utf-8")
+
+            res_no_mql = subprocess.run(
+                ["bash", "-c", hook_cmd],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                res_no_mql.returncode,
+                0,
+                f"Hook must exit with code 0 when zero MQL files are modified, even if harness is missing. Got: {res_no_mql.returncode}: {res_no_mql.stderr}",
+            )
+
+            # ---------------------------------------------------------
+            # Sub-test 4: Harness restored with execute permissions -> succeeds
+            # ---------------------------------------------------------
+            shutil.copy2(VERIFY_SCRIPT, installed_verify)
+            installed_verify.chmod(0o755)
+
+            mock_compiler = work_dir / "mock_compiler.sh"
+            mock_compiler.write_text(
+                '#!/usr/bin/env bash\n'
+                'for arg in "$@"; do\n'
+                '  if [[ "$arg" =~ ^/log:(.*)$ ]]; then\n'
+                '    echo "Result: 0 errors, 0 warnings" > "${BASH_REMATCH[1]}"\n'
+                '  fi\n'
+                'done\n'
+                'exit 0\n',
+                encoding="utf-8",
+            )
+            mock_compiler.chmod(0o755)
+
+            valid_mq4 = work_dir / "CleanExpert.mq4"
+            valid_mq4.write_text("#property strict\nint OnInit() { return 0; }\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            env["MT4_COMPILER_PATH"] = str(mock_compiler)
+
+            res_restored = subprocess.run(
+                ["bash", "-c", hook_cmd],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(
+                res_restored.returncode,
+                0,
+                f"Hook must succeed when harness is executable and compiler passes. Got: {res_restored.returncode}: {res_restored.stderr}",
+            )
 
 
 if __name__ == "__main__":
