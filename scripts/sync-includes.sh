@@ -143,6 +143,7 @@ verify_permissions() {
     local target_parent="$1"
     local target_dir="$2"
     local raw_dest="${3:-$target_dir}"
+    local mode="${4:-symlink}"
 
     local check_dir="$target_parent"
     while [[ ! -d "$check_dir" && "$check_dir" != "/" && "$check_dir" != "." ]]; do
@@ -162,6 +163,23 @@ verify_permissions() {
     if [[ -d "$target_dir" && ! -L "$target_dir" && (! -w "$target_dir" || ! -x "$target_dir") ]]; then
         echo -e "${RED}Error: Permission denied: Cannot write to target destination ${target_dir} (${raw_dest}): target directory is not writable${NC}" >&2
         return 1
+    fi
+
+    # Active probe: Verify that symlink or file creation is actually permitted by the filesystem
+    if [[ "$mode" == "symlink" ]]; then
+        local probe_link="${check_dir}/.mql_perm_probe_$$"
+        if ! ln -s . "$probe_link" 2>/dev/null; then
+            echo -e "${RED}Error: Permission denied: Cannot establish symlink under ${check_dir} for target destination ${target_dir} (${raw_dest}): symlink creation restricted or unsupported on filesystem${NC}" >&2
+            return 1
+        fi
+        rm -f "$probe_link" 2>/dev/null || true
+    else
+        local probe_file="${check_dir}/.mql_perm_probe_$$"
+        if ! touch "$probe_file" 2>/dev/null; then
+            echo -e "${RED}Error: Permission denied: Cannot create files under ${check_dir} for target destination ${target_dir} (${raw_dest}): filesystem write restricted or read-only${NC}" >&2
+            return 1
+        fi
+        rm -f "$probe_file" 2>/dev/null || true
     fi
 
     return 0
@@ -237,7 +255,7 @@ validate_and_sync() {
         p="$(dirname "$p")"
     done
 
-    if ! verify_permissions "$target_parent" "$target_dir" "$raw_dest"; then
+    if ! verify_permissions "$target_parent" "$target_dir" "$raw_dest" "symlink"; then
         return 1
     fi
 
@@ -423,7 +441,9 @@ main() {
         exit 1
     fi
 
-    validate_and_sync "$source_inc_dir" "$RESOLVED_DEST" "$RESOLUTION_METHOD" "$FORCE" "$DRY_RUN"
+    if ! validate_and_sync "$source_inc_dir" "$RESOLVED_DEST" "$RESOLUTION_METHOD" "$FORCE" "$DRY_RUN"; then
+        exit 1
+    fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

@@ -473,6 +473,17 @@ class TestSync(unittest.TestCase):
             self.assertEqual(res_unsearch.returncode, 1)
             self.assertIn("permission", res_unsearch.stderr.lower())
             self.assertIn(str(dest_unsearch), res_unsearch.stderr)
+            self.assertFalse(dest_unsearch.exists())
+
+            res_unsearch_inst = subprocess.run(
+                ["bash", str(INSTALL_SCRIPT), "--link-includes", str(dest_unsearch)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_unsearch_inst.returncode, 1)
+            self.assertIn("permission", res_unsearch_inst.stderr.lower())
+            self.assertIn(str(dest_unsearch), res_unsearch_inst.stderr)
+            self.assertFalse(dest_unsearch.exists())
         finally:
             os.chmod(unsearchable, 0o755)
 
@@ -487,6 +498,43 @@ class TestSync(unittest.TestCase):
             self.assertEqual(res_root.returncode, 1)
             self.assertIn("permission", res_root.stderr.lower())
             self.assertIn(str(root_dest), res_root.stderr)
+            self.assertFalse(root_dest.exists())
+
+            res_root_inst = subprocess.run(
+                ["bash", str(INSTALL_SCRIPT), "--link-includes", str(root_dest)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_root_inst.returncode, 1)
+            self.assertIn("permission", res_root_inst.stderr.lower())
+            self.assertIn(str(root_dest), res_root_inst.stderr)
+            self.assertFalse(root_dest.exists())
+
+        # 6. Deep non-existent hierarchy under read-only parent: zero partial directory creation
+        ro_deep_parent = self.consumer_workspace / "ro_deep_parent"
+        ro_deep_parent.mkdir(parents=True, exist_ok=True)
+        dest_deep = ro_deep_parent / "lvl1" / "lvl2" / "Include"
+        os.chmod(ro_deep_parent, 0o555)
+        try:
+            res_deep_sync = subprocess.run(
+                ["bash", str(SYNC_SCRIPT), "--dest", str(dest_deep)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_deep_sync.returncode, 1)
+            self.assertIn("permission", res_deep_sync.stderr.lower())
+            self.assertFalse((ro_deep_parent / "lvl1").exists(), "Intermediate level 1 must not be created")
+
+            res_deep_inst = subprocess.run(
+                ["bash", str(INSTALL_SCRIPT), "--link-includes", str(dest_deep)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_deep_inst.returncode, 1)
+            self.assertIn("permission", res_deep_inst.stderr.lower())
+            self.assertFalse((ro_deep_parent / "lvl1").exists(), "Intermediate level 1 must not be created")
+        finally:
+            os.chmod(ro_deep_parent, 0o755)
 
 
 if __name__ == "__main__":
