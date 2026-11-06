@@ -11,55 +11,39 @@ class CTelegramClient
 {
 protected:
     string   m_botToken;
-    string   m_token;
     string   m_chatId;
-    string   m_chat_id;
     string   m_baseUrl;
-    string   m_base_url;
     int      m_timeoutMs;
     int      m_lastMessageId;
-    int      m_last_message_id;
     int      m_lastErrorCode;
     int      m_lastHttpStatus;
     string   m_lastErrorDescription;
     datetime m_cooldownUntil;
-    datetime m_rateLimitResetTime;
 
 public:
-    //--- Constructors & Destructor
     CTelegramClient(void)
         : m_botToken(""),
-          m_token(""),
           m_chatId(""),
-          m_chat_id(""),
           m_baseUrl("https://api.telegram.org/bot"),
-          m_base_url("https://api.telegram.org/bot"),
           m_timeoutMs(5000),
           m_lastMessageId(0),
-          m_last_message_id(0),
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
-          m_cooldownUntil(0),
-          m_rateLimitResetTime(0)
+          m_cooldownUntil(0)
     {
     }
 
     CTelegramClient(const string botToken, const string chatId, const int timeoutMs = 5000)
         : m_botToken(botToken),
-          m_token(botToken),
           m_chatId(chatId),
-          m_chat_id(chatId),
           m_baseUrl("https://api.telegram.org/bot"),
-          m_base_url("https://api.telegram.org/bot"),
           m_timeoutMs(timeoutMs > 0 ? timeoutMs : 5000),
           m_lastMessageId(0),
-          m_last_message_id(0),
           m_lastErrorCode(0),
           m_lastHttpStatus(0),
           m_lastErrorDescription(""),
-          m_cooldownUntil(0),
-          m_rateLimitResetTime(0)
+          m_cooldownUntil(0)
     {
     }
 
@@ -67,34 +51,28 @@ public:
     {
     }
 
-    //--- Initialization and Configuration
     bool Init(const string botToken, const string chatId, const int timeoutMs = 5000)
     {
         m_botToken = botToken;
-        m_token = botToken;
         m_chatId = chatId;
-        m_chat_id = chatId;
         m_baseUrl = "https://api.telegram.org/bot";
-        m_base_url = "https://api.telegram.org/bot";
         m_timeoutMs = (timeoutMs > 0) ? timeoutMs : 5000;
         m_lastMessageId = 0;
-        m_last_message_id = 0;
         m_lastErrorCode = 0;
         m_lastHttpStatus = 0;
         m_lastErrorDescription = "";
         m_cooldownUntil = 0;
-        m_rateLimitResetTime = 0;
         return true;
     }
 
-    void   SetBotToken(const string botToken)          { m_botToken = botToken; m_token = botToken; }
-    void   SetToken(const string token)                { m_botToken = token; m_token = token; }
-    void   SetChatId(const string chatId)              { m_chatId = chatId; m_chat_id = chatId; }
-    void   SetBaseUrl(const string baseUrl)            { m_baseUrl = baseUrl; m_base_url = baseUrl; }
+    void   SetBotToken(const string botToken)          { m_botToken = botToken; }
+    void   SetToken(const string token)                { m_botToken = token; }
+    void   SetChatId(const string chatId)              { m_chatId = chatId; }
+    void   SetBaseUrl(const string baseUrl)            { m_baseUrl = baseUrl; }
     void   SetTimeout(const int timeoutMs)             { m_timeoutMs = (timeoutMs > 0) ? timeoutMs : 5000; }
 
     string   GetBotToken(void) const                   { return m_botToken; }
-    string   GetToken(void) const                      { return m_token; }
+    string   GetToken(void) const                      { return m_botToken; }
     string   GetChatId(void) const                     { return m_chatId; }
     string   GetBaseUrl(void) const                    { return m_baseUrl; }
     int      GetTimeout(void) const                    { return m_timeoutMs; }
@@ -110,13 +88,12 @@ public:
         const datetime now = TimeCurrent();
         return (m_cooldownUntil > now) ? (int)(m_cooldownUntil - now) : 0;
     }
-    void     SetCooldownUntil(const datetime cooldown) { m_cooldownUntil = cooldown; m_rateLimitResetTime = cooldown; }
-    void     ResetCooldown(void)                       { m_cooldownUntil = 0; m_rateLimitResetTime = 0; }
+    void     SetCooldownUntil(const datetime cooldown) { m_cooldownUntil = cooldown; }
+    void     ResetCooldown(void)                       { m_cooldownUntil = 0; }
 
-    //--- URL and Payload Helpers
     virtual string GetEndpointUrl(void) const
     {
-        string base = (StringLen(m_base_url) > 0) ? m_base_url : "https://api.telegram.org/bot";
+        string base = (StringLen(m_baseUrl) > 0) ? m_baseUrl : "https://api.telegram.org/bot";
         return base + m_botToken + "/sendMessage";
     }
 
@@ -215,7 +192,6 @@ public:
     {
         int retryAfter = (retryAfterSeconds > 0) ? retryAfterSeconds : 5;
         m_cooldownUntil = TimeCurrent() + retryAfter;
-        m_rateLimitResetTime = m_cooldownUntil;
 
         PrintFormat("CTelegramClient Warning: [EDGE-TG-RATE-LIMIT] Rate limit encountered (HTTP 429). Mandatory backoff duration: %d seconds. Cooldown until %s",
                     retryAfter, TimeToString(m_cooldownUntil, TIME_DATE | TIME_SECONDS));
@@ -285,17 +261,16 @@ public:
 
         if(json.HasKey("result") && json["result"].HasKey("message_id"))
         {
-            m_last_message_id = (int)json["result"]["message_id"].ToInt();
+            m_lastMessageId = (int)json["result"]["message_id"].ToInt();
         }
         else if(json.HasKey("message_id"))
         {
-            m_last_message_id = (int)json["message_id"].ToInt();
+            m_lastMessageId = (int)json["message_id"].ToInt();
         }
         else if(json.HasKey("result"))
         {
-            m_last_message_id = (int)json["result"].ToInt();
+            m_lastMessageId = (int)json["result"].ToInt();
         }
-        m_lastMessageId = m_last_message_id;
 
         json.Clear();
         return true;
@@ -340,7 +315,6 @@ public:
         char resultData[];
         string resultHeaders = "";
 
-        // WebRequest native execution
         m_lastHttpStatus = ExecuteWebRequest("POST", url, headers, m_timeoutMs, postData, resultData, resultHeaders);
         if(m_lastHttpStatus == -1)
         {

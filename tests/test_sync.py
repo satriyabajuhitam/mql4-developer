@@ -18,14 +18,14 @@ SOURCE_INCLUDE_DIR = PLUGIN_ROOT / "include" / "MqlDeveloper"
 
 
 class TestSync(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.test_root = Path(self.temp_dir.name)
         self.consumer_workspace = self.test_root / "consumer-workspace"
         self.consumer_workspace.mkdir(parents=True, exist_ok=True)
 
-    def test_scenario_SYNC_LINK_DEST(self):
+    def test_scenario_SYNC_LINK_DEST(self) -> None:
         """[SYNC-LINK-DEST] install.sh --link-includes links or copies include/MqlDeveloper into target."""
         # Case 1: Default symlink mode with <DEST> (parent directory created if missing)
         dest_1 = self.consumer_workspace / "nested" / "Include"
@@ -115,7 +115,7 @@ class TestSync(unittest.TestCase):
                 f"Consumer MQL compilation failed:\nstdout: {compile_res.stdout}\nstderr: {compile_res.stderr}",
             )
 
-    def test_scenario_ERR_SYNC_COLLISION(self):
+    def test_scenario_ERR_SYNC_COLLISION(self) -> None:
         """[ERR-SYNC-COLLISION] Destination collision or non-directory path aborts cleanly without corruption."""
         # Sub-case 1: Target exists as regular file
         dest_dir = self.consumer_workspace / "collide-file"
@@ -174,7 +174,7 @@ class TestSync(unittest.TestCase):
         )
         self.assertEqual(res_sync_force.returncode, 0, f"Expected force success for sync-includes:\n{res_sync_force.stderr}")
 
-    def test_scenario_SYNC_STANDALONE(self):
+    def test_scenario_SYNC_STANDALONE(self) -> None:
         """[SYNC-STANDALONE] scripts/sync-includes.sh auto-detects MT4 / workspace paths in hierarchical order."""
         # 1. Positional argument $1
         dest_pos = self.consumer_workspace / "pos-arg" / "Include"
@@ -330,7 +330,7 @@ class TestSync(unittest.TestCase):
         self.assertEqual(res_empty.returncode, 1, f"Expected exit code 1 when no target detected: {res_empty.stdout}")
         self.assertIn("unable to auto-detect", res_empty.stderr.lower())
 
-    def test_scenario_EDGE_SYNC_IDEMPOTENT(self):
+    def test_scenario_EDGE_SYNC_IDEMPOTENT(self) -> None:
         """[EDGE-SYNC-IDEMPOTENT] Idempotent re-synchronization and broken symlink healing."""
         dest_dir = self.consumer_workspace / "idempotent-test" / "Include"
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -392,7 +392,7 @@ class TestSync(unittest.TestCase):
         self.assertTrue(target_link_install.exists())
         self.assertEqual(target_link_install.resolve(), SOURCE_INCLUDE_DIR.resolve())
 
-    def test_scenario_ERR_SYNC_PERMISSION(self):
+    def test_scenario_ERR_SYNC_PERMISSION(self) -> None:
         """[ERR-SYNC-PERMISSION] Permission denied when writing to destination directory."""
         # 1. scripts/sync-includes.sh with unwritable parent path
         ro_parent = self.consumer_workspace / "ro_sync_parent"

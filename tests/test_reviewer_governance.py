@@ -23,7 +23,7 @@ VERIFY_SCRIPT = PLUGIN_ROOT / "scripts" / "verify-mql.sh"
 
 
 class TestReviewerGovernance(unittest.TestCase):
-    def test_scenario_REV_DELEGATION_RULE(self):
+    def test_scenario_REV_DELEGATION_RULE(self) -> None:
         """[REV-DELEGATION-RULE] rules/AGENTS.md mandates mql-reviewer delegation and covers trading invariants."""
         self.assertTrue(RULES_AGENTS.is_file(), f"Expected rules/AGENTS.md to exist at {RULES_AGENTS}")
         content = RULES_AGENTS.read_text(encoding="utf-8")
@@ -89,14 +89,14 @@ class TestReviewerGovernance(unittest.TestCase):
             "Must specify that trading safety invariant violations are review-blocking defects",
         )
 
-    def test_scenario_REV_HOOK_TEMPLATE(self):
+    def test_scenario_REV_HOOK_TEMPLATE(self) -> None:
         """[REV-HOOK-TEMPLATE] hooks.json.template defines Stop hook invoking verify-mql.sh on modified files."""
         self.assertTrue(HOOK_TEMPLATE.is_file(), f"Expected hooks.json.template to exist at {HOOK_TEMPLATE}")
         template_text = HOOK_TEMPLATE.read_text(encoding="utf-8")
         data = json.loads(template_text)
 
         # Must define a Stop lifecycle hook
-        stop_hooks = []
+        stop_hooks: list[dict[str, object]] = []
         if "Stop" in data and isinstance(data["Stop"], list):
             stop_hooks = data["Stop"]
         else:
@@ -107,14 +107,15 @@ class TestReviewerGovernance(unittest.TestCase):
         self.assertGreater(len(stop_hooks), 0, "hooks.json.template must define at least one Stop hook")
 
         # The hook command must invoke verify-mql.sh
-        hook_cmd = None
+        hook_cmd: str | None = None
         for hook in stop_hooks:
-            cmd = hook.get("command", "")
+            cmd = str(hook.get("command", ""))
             if "verify-mql.sh" in cmd:
                 hook_cmd = cmd
                 break
 
         self.assertIsNotNone(hook_cmd, "Stop hook must invoke scripts/verify-mql.sh")
+        assert isinstance(hook_cmd, str)
 
         # Test command execution in a temporary git repository
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -201,13 +202,13 @@ class TestReviewerGovernance(unittest.TestCase):
             )
             self.assertNotEqual(res_fail.returncode, 0, "Hook must return non-zero exit code on compiler failure")
 
-    def test_scenario_EDGE_HOOK_DIFF_FILTER(self):
+    def test_scenario_EDGE_HOOK_DIFF_FILTER(self) -> None:
         """[EDGE-HOOK-DIFF-FILTER] & [ERR-HOOK-COMPILE-FAIL] Dynamic git diff filtering and compiler failure gate."""
         self.assertTrue(HOOK_TEMPLATE.is_file(), f"Expected hooks.json.template to exist at {HOOK_TEMPLATE}")
         template_text = HOOK_TEMPLATE.read_text(encoding="utf-8")
         data = json.loads(template_text)
 
-        stop_hooks = []
+        stop_hooks: list[dict[str, object]] = []
         if "Stop" in data and isinstance(data["Stop"], list):
             stop_hooks = data["Stop"]
         else:
@@ -217,14 +218,15 @@ class TestReviewerGovernance(unittest.TestCase):
 
         self.assertGreater(len(stop_hooks), 0, "hooks.json.template must define at least one Stop hook")
 
-        hook_cmd = None
+        hook_cmd: str | None = None
         for hook in stop_hooks:
-            cmd = hook.get("command", "")
+            cmd = str(hook.get("command", ""))
             if "verify-mql.sh" in cmd:
                 hook_cmd = cmd
                 break
 
         self.assertIsNotNone(hook_cmd, "Stop hook must invoke scripts/verify-mql.sh")
+        assert isinstance(hook_cmd, str)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             work_dir = Path(temp_dir)

@@ -19,11 +19,11 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
       chat IDs, or empty text without calling WebRequest.
     """
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.assertTrue(MQH_PATH.is_file(), f"Target file does not exist: {MQH_PATH}")
         self.content = MQH_PATH.read_text(encoding="utf-8")
 
-    def _run_harness(self, file_path, strict=True):
+    def _run_harness(self, file_path: Path | str, strict: bool = True) -> subprocess.CompletedProcess[str]:
         cmd = ["bash", str(HARNESS_PATH), "--file", str(file_path)]
         if strict:
             cmd.append("--strict")
@@ -33,7 +33,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             text=True,
         )
 
-    def test_scenario_TG_NULL_SANITIZE_preprocessor_and_zero_dll_guardrails(self):
+    def test_scenario_TG_NULL_SANITIZE_preprocessor_and_zero_dll_guardrails(self) -> None:
         """[TG-NULL-SANITIZE] CTelegramClient declares #property strict and zero DLL imports."""
         self.assertRegex(
             self.content,
@@ -47,7 +47,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
         )
         self.assertIn("class CTelegramClient", self.content)
 
-    def test_scenario_TG_NULL_SANITIZE_string_to_char_safe_implementation(self):
+    def test_scenario_TG_NULL_SANITIZE_string_to_char_safe_implementation(self) -> None:
         """[TG-NULL-SANITIZE] StringToCharSafe resizes array to StringLen and omits null byte."""
         # Must have StringToCharSafe seam
         self.assertIn("StringToCharSafe", self.content)
@@ -73,7 +73,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "StringToCharArray must be passed explicit length to eliminate trailing null terminator",
         )
 
-    def test_scenario_ERR_TG_UNINITIALIZED_parameter_validation_guards(self):
+    def test_scenario_ERR_TG_UNINITIALIZED_parameter_validation_guards(self) -> None:
         """[ERR-TG-UNINITIALIZED] SendMessage validates bot token, chat ID, and text before WebRequest."""
         self.assertIn("ValidateParameters", self.content)
         self.assertIn("SendMessage", self.content)
@@ -99,7 +99,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
         self.assertIn("Print(", self.content)
         self.assertIn("[ERR-TG-UNINITIALIZED]", self.content)
 
-    def test_scenario_TG_NULL_SANITIZE_mql4_test_suite_compilation_strict(self):
+    def test_scenario_TG_NULL_SANITIZE_mql4_test_suite_compilation_strict(self) -> None:
         """[TG-NULL-SANITIZE] Verify tests/test_telegram_client.mq4 compiles cleanly under --strict."""
         self.assertTrue(TEST_MQ4_PATH.is_file(), f"Test file does not exist: {TEST_MQ4_PATH}")
         proc = self._run_harness(TEST_MQ4_PATH, strict=True)
@@ -109,7 +109,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             f"test_telegram_client.mq4 failed compilation.\nStdout: {proc.stdout}\nStderr: {proc.stderr}",
         )
 
-    def test_scenario_TG_NULL_SANITIZE_header_direct_compilation_strict(self):
+    def test_scenario_TG_NULL_SANITIZE_header_direct_compilation_strict(self) -> None:
         """[TG-NULL-SANITIZE] Verify include/MqlDeveloper/CTelegramClient.mqh compiles cleanly under --strict."""
         proc = self._run_harness(MQH_PATH, strict=True)
         self.assertEqual(
@@ -119,7 +119,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
         )
 
 
-    def test_scenario_TG_SEND_SUCCESS_webrequest_execution_and_dom_parsing(self):
+    def test_scenario_TG_SEND_SUCCESS_webrequest_execution_and_dom_parsing(self) -> None:
         """[TG-SEND-SUCCESS] SendMessage executes POST WebRequest with json header and parses ok and message_id."""
         # Seam and endpoint verification
         self.assertIn("SendMessage", self.content)
@@ -151,7 +151,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must extract message_id integer",
         )
 
-    def test_scenario_EDGE_TG_PARSE_MODE_serialization_and_formatting(self):
+    def test_scenario_EDGE_TG_PARSE_MODE_serialization_and_formatting(self) -> None:
         """[EDGE-TG-PARSE-MODE] BuildJsonPayload and SendMessage support optional parse_mode formatting."""
         self.assertIn("BuildJsonPayload", self.content)
 
@@ -167,7 +167,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must conditionally include parse_mode only when non-empty",
         )
 
-    def test_scenario_ERR_TG_HTTP_FAIL_handling_webrequest_terminal_and_http_errors(self):
+    def test_scenario_ERR_TG_HTTP_FAIL_handling_webrequest_terminal_and_http_errors(self) -> None:
         """[ERR-TG-HTTP-FAIL] SendMessage captures terminal errors, HTTP failure codes, and parses JSON descriptions."""
         # Must check terminal error code via GetLastError
         self.assertRegex(
@@ -196,7 +196,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must parse Telegram error_code integer via JAson",
         )
 
-    def test_scenario_ERR_TG_JSON_PARSE_malformed_json_handling_and_snippet_preview(self):
+    def test_scenario_ERR_TG_JSON_PARSE_malformed_json_handling_and_snippet_preview(self) -> None:
         """[ERR-TG-JSON-PARSE] ParseResponse intercepts Deserialize failure, logs preview snippet, and cleans DOM."""
         self.assertIn("ParseResponse", self.content)
         self.assertIn("[ERR-TG-JSON-PARSE]", self.content)
@@ -222,7 +222,7 @@ class TestTelegramClientScaffoldingAndSanitization(unittest.TestCase):
             "Must release DOM structures via Clear() to satisfy Memory Safety Invariant",
         )
 
-    def test_scenario_EDGE_TG_RATE_LIMIT_rate_limiting_and_backoff(self):
+    def test_scenario_EDGE_TG_RATE_LIMIT_rate_limiting_and_backoff(self) -> None:
         """[EDGE-TG-RATE-LIMIT] HandleRateLimit parses retry_after via JAson, sets cooldown timestamp, guards retry storms."""
         self.assertIn("HandleRateLimit", self.content)
         self.assertIn("GetCooldownUntil", self.content)
